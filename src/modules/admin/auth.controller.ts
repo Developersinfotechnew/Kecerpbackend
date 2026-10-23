@@ -125,7 +125,12 @@ export async function loginController(req: Request, res: Response): Promise<void
 
   res.cookie(REFRESH_COOKIE, refreshToken, {
     httpOnly: true,
-    sameSite: 'strict',
+    // Lax, not strict: in production the browser calls the frontend origin's
+    // /api/auth and Next proxies it to the backend, so the cookie round-trips
+    // on the frontend domain. Strict would drop it on the first cross-site
+    // load and every refresh would 401. Lax still sends it on the same-site
+    // XHRs the SPA makes, which is what the refresh flow needs.
+    sameSite: 'lax',
     secure: req.secure || req.headers['x-forwarded-proto'] === 'https',
     path: '/api/auth',
     maxAge: 30 * 24 * 60 * 60 * 1000,
@@ -202,7 +207,8 @@ export async function refreshController(req: Request, res: Response): Promise<vo
 
   res.cookie(REFRESH_COOKIE, pair.refreshToken, {
     httpOnly: true,
-    sameSite: 'strict',
+    // Lax, not strict — see the login handler above for the cross-domain reason.
+    sameSite: 'lax',
     secure: req.secure || req.headers['x-forwarded-proto'] === 'https',
     path: '/api/auth',
     maxAge: 30 * 24 * 60 * 60 * 1000,
