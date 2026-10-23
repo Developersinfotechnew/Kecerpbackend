@@ -1,0 +1,419 @@
+import { Router } from 'express';
+import { Types } from 'mongoose';
+
+import { asyncHandler } from '../../core/middleware/index.js';
+import { authenticate } from '../admin/auth.middleware.js';
+import { requirePerm, requireRole, scopeProjects } from '../admin/authz.middleware.js';
+import { Project, STAGES, type Stage } from './project.model.js';
+import { ProjectTeam } from './project-team.model.js';
+import { createProjectWithStages, serializeProject, startProjectCreationChain } from './project.service.js';
+import { computeMis } from './portfolio-mis.service.js';
+import { Client } from '../admin/client.model.js';
+import { User } from '../admin/user.model.js';
+
+/**
+ * Project list, readable by anyone with `project:view`.
+ *
+ * This is not the admin project endpoint. Every role that logs in can read the
+ * projects it may see, because almost every screen needs the list to populate a
+ * scope switcher or a picker. Creating a project also fans it out into its
+ * delivery stages, which is the write the admin routes own.
+ *
+ * Scope is enforced here, not left to the client. A project manager asking for
+ * "all projects" still receives only the ones on their list.
+ *
+ * Two views. `?kind=master` (default) returns plants with their stages attached.
+ * `?kind=stage` returns the flat stage list, optionally `?stage=epc` for one.
+ *
+ * A scoped user normally holds stage ids, not master ids. Their masters are the
+ * parents of those stages, so the masters are fetched too — otherwise a site
+ * engineer with an EPC stage would see a stage with no plant.
+ */
+export const projectRouter = Router();
+
+projectRouter.use(authenticate);
+
+/**
+ * List every project the calling user is a team member of.
+ *
+ * Must be registered before any `/:id` route so "my-projects" is not mistaken
+ * for a project id. This is the "show me only my projects" list the sidebar
+ * scope switcher uses, so a user on two plants sees exactly those two.
+ */
+projectRouter.get('/my-projects', requirePerm('project:view'), asyncHandler(async (req, res) => {
+  const user = req.user;
+  if (!user) return;
+
+  const memberships = await ProjectTeam.find({ userId: user.id, deletedAt: null })
+    .select('projectId role')
+    .exec();
+
+  if (memberships.length === 0) {
+    res.json({ ok: true, data: [] });
+    return;
+  }
+
+  const projectIds = memberships.map((m) => m.projectId);
+  const roleByProject = new Map(memberships.map((m) => [String(m.projectId), m.role]));
+
+  const projects = await Project.find({ _id: { $in: projectIds }, deletedAt: null })
+    .sort({ name: 1 })
+    .exec();
+
+  res.json({
+    ok: true,
+    data: projects.map((p) => ({
+      id: String(p._id),
+      code: p.code,
+      name: p.name,
+      location: p.location,
+      role: roleByProject.get(String(p._id)) ?? '',
+    })),
+  });
+}));
+
+/**
+ * Client picker options for the create form.
+ *
+ * Read-only. A create needs `project:create`, so a viewer who can see clients
+ * in admin still cannot create a plant.
+ */
+projectRouter.get('/clients', requirePerm('project:view'), asyncHandler(async (_req, res) => {
+  const clients = await Client.find({ deletedAt: null, isActive: true })
+    .select('name code')
+    .sort({ name: 1 })
+    .exec();
+
+  res.json({
+    ok: true,
+    data: clients.map((c) => ({ id: String(c._id), name: c.name, code: c.code })),
+  });
+}));
+
+/**
+ * Portfolio MIS roll-up for leadership.
+ *
+ * One row per project in scope: progress, SPI, CPI, EAC, open NCRs, open
+ * claims and pending approvals. Registered before `/:id` so "portfolio-mis" is
+ * not read as a project id.
+ */
+projectRouter.get(
+  '/portfolio-mis',
+  requirePerm('project:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const scope = scopeProjects(user);
+
+    let projectIds: string[];
+    if (scope.all) {
+      const all = await Project.find({ deletedAt: null }).select('_id').exec();
+      projectIds = all.map((p) => String(p._id));
+    } else {
+      projectIds = scope.ids;
+    }
+
+    res.json({ ok: true, data: await computeMis(projectIds) });
+  }),
+);
+
+projectRouter.get(
+  '/',
+  requirePerm('project:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) {
+      res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } });
+      return;
+    }
+
+    const scope = scopeProjects(user);
+
+    const kind = req.query.kind === 'stage' ? 'stage' : 'master';
+    const requestedStage = STAGES.includes(req.query.stage as never)
+      ? (req.query.stage as Stage)
+      : null;
+
+    // A scoped user may hold a master id, a stage id, or both. A master id
+    // grants its stages; a stage id grants that stage and reveals its master.
+    const scopedIds = scope.all === false ? scope.ids : null;
+
+    const childParents = scopedIds
+      ? (
+          await Project.find({ _id: { $in: scopedIds }, kind: 'stage', deletedAt: null })
+            .select('parentProjectId')
+            .exec()
+        )
+          .map((p) => String(p.parentProjectId))
+          .filter(Boolean)
+      : [];
+
+    const visibleMasterIds = scopedIds ? [...new Set([...scopedIds, ...childParents])] : null;
+
+    const base: Record<string, unknown> = { deletedAt: null };
+    if (visibleMasterIds) base._id = { $in: visibleMasterIds };
+    if (kind === 'stage' && requestedStage) base.stage = requestedStage;
+
+    // A project created before the stage model existed has no `kind` field at
+    // all. `{ kind: 'master' }` would not match it, so the master query also
+    // accepts an absent kind. A stage query is strict.
+    if (kind === 'master') {
+      base.$or = [{ kind: 'master' }, { kind: { $exists: false } }];
+    } else {
+      base.kind = 'stage';
+    }
+
+    const rows = await Project.find(base)
+      .populate('clientId', 'name')
+      .sort({ name: 1 })
+      .limit(500)
+      .exec();
+
+    const stagesById = new Map<string, unknown[]>();
+
+    if (kind === 'master') {
+      const ids = rows.map((p) => String(p._id));
+      if (ids.length > 0) {
+        const childFilter: Record<string, unknown> = {
+          parentProjectId: { $in: ids },
+          kind: 'stage',
+          deletedAt: null,
+        };
+        if (requestedStage) childFilter.stage = requestedStage;
+
+        // When scoped, a stage is visible if its master is in scope, or the
+        // stage itself is. A user granted the whole plant sees every phase; a
+        // user granted one phase sees only that phase.
+        if (scopedIds) {
+          childFilter.$or = [
+            { _id: { $in: scopedIds } },
+            { parentProjectId: { $in: scopedIds } },
+          ];
+        }
+
+        const children = await Project.find(childFilter).sort({ stage: 1 }).exec();
+        for (const child of children) {
+          const key = String(child.parentProjectId);
+          const list = stagesById.get(key) ?? [];
+          list.push(child);
+          stagesById.set(key, list);
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      data: rows.map((p) =>
+        serializeProject(p, (stagesById.get(String(p._id)) ?? []) as never[]),
+      ),
+    });
+  }),
+);
+
+/**
+ * Creates a plant and its delivery stages in one transaction.
+ *
+ * `enabledStages` picks which phases exist. The client often buys PMC only, or
+ * EPC plus O&M. Fan-out honours that, so a PMC-only engagement never creates an
+ * EPC stage that no team will ever work.
+ */
+projectRouter.post(
+  '/',
+  requirePerm('project:create'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) {
+      res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } });
+      return;
+    }
+
+    const body = req.body as {
+      name?: string;
+      code?: string;
+      location?: string;
+      technology?: string;
+      managerId?: string;
+      pm?: string;
+      clientId?: string;
+      capacityTpd?: number;
+      contractNo?: string;
+      currency?: string;
+      projectType?: string;
+      targetMargin?: number;
+      contractValue?: number;
+      baselineStart?: string | null;
+      baselineFinish?: string | null;
+      health?: 'green' | 'amber' | 'red';
+      templateVersion?: string;
+      crmAccountId?: string;
+      crmDealId?: string;
+      startDate?: string | null;
+      endDate?: string | null;
+      enabledStages?: Stage[];
+      stageBudgets?: Partial<Record<Stage, number>>;
+    };
+
+    const project = await createProjectWithStages(
+      {
+        name: body.name ?? '',
+        code: body.code ?? '',
+        location: body.location,
+        technology: body.technology,
+        managerId: body.managerId,
+        pm: body.pm,
+        clientId: body.clientId ?? '',
+        capacityTpd: body.capacityTpd,
+        contractNo: body.contractNo,
+        currency: body.currency,
+        projectType: body.projectType,
+        targetMargin: body.targetMargin,
+        contractValue: body.contractValue,
+        baselineStart: body.baselineStart,
+        baselineFinish: body.baselineFinish,
+        health: body.health,
+        templateVersion: body.templateVersion,
+        crmAccountId: body.crmAccountId,
+        crmDealId: body.crmDealId,
+        startDate: body.startDate,
+        endDate: body.endDate,
+        enabledStages: body.enabledStages,
+        stageBudgets: body.stageBudgets,
+      },
+      String(user.id),
+    );
+
+    // Open the project_creation chain. Final approval on that chain is what
+    // flips the project from planning to active (the activation hook in the
+    // workflow service). Started here so the chain, not a manual form,
+    // activates the project.
+    const masterDoc = await Project.findById(project.id).exec();
+    const chainId = masterDoc
+      ? await startProjectCreationChain(masterDoc, String(user.id), user.email)
+      : '';
+
+    res.status(201).json({ ok: true, data: project, chainId });
+  }),
+);
+
+/**
+ * Reads the client name off a populated clientId.
+ *
+ * The field is either an ObjectId or, after populate, a document with a name.
+ * This handles both so the route does not throw if populate is ever removed.
+ */
+export function clientNameOf(value: unknown): string {
+  if (value && typeof value === 'object' && 'name' in value) {
+    const name = (value as { name?: unknown }).name;
+    if (typeof name === 'string') return name;
+  }
+  return '';
+}
+
+/**
+ * Project-team endpoints. The team is what decides who can act on a project's
+ * approval chains. Writes are superadmin-only; reads are any user on the team
+ * or an admin, because a user's own panel needs the list to populate.
+ */
+projectRouter.get(
+  '/:id/team',
+  requirePerm('project:view'),
+  asyncHandler(async (req, res) => {
+    const id = String(req.params.id ?? '');
+    const user = req.user;
+    if (!user) return;
+
+    const members = await ProjectTeam.find({ projectId: id, deletedAt: null })
+      .populate({ path: 'userId', select: 'name email roleName', model: 'User' })
+      .sort({ role: 1, createdAt: 1 })
+      .exec();
+
+    res.json({
+      ok: true,
+      data: members.map((m) => ({
+        id: String(m._id),
+        userId: String(m.userId),
+        name: m.userId ? (m.userId as unknown as { name?: string }).name : '',
+        email: m.userId ? (m.userId as unknown as { email?: string }).email : '',
+        role: m.role,
+        roleLabel: m.userId ? (m.userId as unknown as { roleName?: string }).roleName : m.role,
+        addedBy: m.addedBy ? String(m.addedBy) : null,
+        addedAt: m.createdAt,
+      })),
+    });
+  }),
+);
+
+projectRouter.post(
+  '/:id/team',
+  requireRole('superadmin'),
+  asyncHandler(async (req, res) => {
+    const id = String(req.params.id ?? '');
+    const user = req.user;
+    if (!user) return;
+
+    const body = req.body as { userId?: string; role?: string };
+    const userId = String(body.userId ?? '').trim();
+    const role = String(body.role ?? '').trim();
+    if (!userId || !role) {
+      res.status(422).json({
+        ok: false,
+        error: { code: 'VALIDATION_FAILED', message: 'userId and role are required' },
+      });
+      return;
+    }
+
+    // The user must exist and be active.
+    const target = await User.findOne({ _id: userId, deletedAt: null }).exec();
+    if (!target) {
+      res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'User not found' } });
+      return;
+    }
+
+    const project = await Project.findOne({ _id: id, deletedAt: null }).exec();
+    if (!project) {
+      res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Project not found' } });
+      return;
+    }
+
+    // One membership per user per project. If the user is already on the team,
+    // update the role instead of duplicating the row.
+    let member = await ProjectTeam.findOne({ projectId: id, userId, deletedAt: null }).exec();
+    if (member) {
+      member.role = role;
+      await member.save();
+      res.json({ ok: true, data: { id: String(member._id), userId, role, updated: true } });
+      return;
+    }
+
+    member = await ProjectTeam.create({
+      projectId: new Types.ObjectId(id),
+      userId: new Types.ObjectId(userId),
+      role,
+      addedBy: new Types.ObjectId(user.id),
+    });
+
+    res.status(201).json({ ok: true, data: { id: String(member._id), userId, role } });
+  }),
+);
+
+projectRouter.delete(
+  '/:id/team/:memberId',
+  requireRole('superadmin'),
+  asyncHandler(async (req, res) => {
+    const id = String(req.params.id ?? '');
+    const memberId = String(req.params.memberId ?? '');
+
+    const member = await ProjectTeam.findOne({ _id: memberId, projectId: id, deletedAt: null }).exec();
+    if (!member) {
+      res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Team member not found' } });
+      return;
+    }
+
+    member.deletedAt = new Date();
+    await member.save();
+
+    res.json({ ok: true, data: { id: memberId } });
+  }),
+);
+

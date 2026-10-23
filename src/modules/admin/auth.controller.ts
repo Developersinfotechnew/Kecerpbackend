@@ -1,0 +1,311 @@
+import type { Request, Response } from 'express';
+
+import crypto from 'node:crypto';
+
+import bcrypt from 'bcryptjs';
+
+import { env } from '../../config/env.js';
+import { errors } from '../../core/errors/index.js';
+import { logger } from '../../core/logger/index.js';
+import type { AuthUser } from '../../core/types/auth.js';
+import { clientIp, sha256 } from './audit.service.js';
+import { RefreshToken } from './refresh-token.model.js';
+import { Role } from './role.model.js';
+import { moduleAccessPermissions, User, type ModuleAccessLevel } from './user.model.js';
+import {
+  signAccessToken,
+  signRefreshToken,
+  verifyRefreshToken,
+} from './token.service.js';
+
+const REFRESH_COOKIE = 'kec_refresh';
+
+/**
+ * Compared when no user matches the email, so an unknown email and a known
+ * email take the same time. Without this, response timing reveals which
+ * emails exist.
+ */
+const DUMMY_HASH = bcrypt.hashSync('timing-equaliser-not-a-real-password', env.bcryptRounds);
+
+function dummyCompare(): Promise<boolean> {
+  return bcrypt.compare('irrelevant-password', DUMMY_HASH);
+}
+
+export async function loginController(req: Request, res: Response): Promise<void> {
+  const { email, password } = req.body as { email?: string; password?: string };
+
+  if (!email || !password) {
+    throw errors.validation('Email and password are required');
+  }
+
+  const user = await User.findOne({ email: String(email).toLowerCase().trim() })
+    .select('+passwordHash')
+    .exec();
+
+  // Same message for unknown email and wrong password. Telling the caller which
+  // one failed turns the login form into a user-enumeration oracle.
+  const genericError = errors.unauthenticated('Email or password is incorrect');
+
+  if (!user) {
+    await dummyCompare();
+    throw genericError;
+  }
+
+  if (user.deletedAt) {
+    throw genericError;
+  }
+
+  if (!user.isActive) {
+    throw errors.forbidden('This account is disabled');
+  }
+
+  if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+    throw errors.forbidden('This account is temporarily locked. Try again later.');
+  }
+
+  if (user.approvalStatus !== 'approved') {
+    const reason = user.approvalStatus === 'rejected'
+      ? `Account rejected. ${user.rejectionReason || ''}`.trim()
+      : 'Account pending approval. Contact an administrator.';
+    throw errors.forbidden(reason);
+  }
+
+  const passwordOk = await bcrypt.compare(password, user.passwordHash);
+  if (!passwordOk) {
+    user.failedLoginCount += 1;
+
+    // Lock after five failures for fifteen minutes. Long enough to stop a
+    // brute-force run, short enough not to be a denial-of-service on the user.
+    if (user.failedLoginCount >= 5) {
+      user.lockedUntil = new Date(Date.now() + 15 * 60 * 1000);
+      user.failedLoginCount = 0;
+    }
+
+    await user.save();
+    throw genericError;
+  }
+
+  user.failedLoginCount = 0;
+  user.lockedUntil = null;
+  user.lastLoginAt = new Date();
+
+  // Refresh the denormalised permissions from the current role doc.
+  // Role edits in the admin UI update the role doc, but a user's stored
+  // permissions are only touched when their role is explicitly changed via
+  // updateUser. Without this, a user keeps yesterday's permissions until
+  // an admin manually re-saves them.
+  const freshRole = await Role.findOne({ name: user.roleName }).exec();
+  if (freshRole) {
+    user.permissions = freshRole.permissions;
+    user.projectScopeAll = freshRole.projectScopeAll;
+  }
+
+  await user.save();
+
+  const expandedPerms = [
+    ...user.permissions,
+    ...Object.entries(user.moduleAccess ?? {})
+      .flatMap(([mod, lvl]) => moduleAccessPermissions(lvl as ModuleAccessLevel, mod)),
+  ];
+
+  const authUser: AuthUser = {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.roleName,
+    permissions: expandedPerms,
+    moduleAccess: user.moduleAccess ?? {},
+    services: user.services ?? [],
+    projectScopeAll: user.projectScopeAll,
+    projectIds: user.projectIds.map(String),
+    clientIds: user.clientIds.map(String),
+  };
+
+  const { accessToken, refreshToken } = await issueTokenPair(req, user.id, user.email);
+
+  res.cookie(REFRESH_COOKIE, refreshToken, {
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: req.secure || req.headers['x-forwarded-proto'] === 'https',
+    path: '/api/auth',
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+  });
+
+  res.json({
+    ok: true,
+    data: {
+      accessToken,
+      user: toClientUser(authUser),
+    },
+  });
+}
+
+export async function refreshController(req: Request, res: Response): Promise<void> {
+  const token = (req.cookies?.[REFRESH_COOKIE] as string | undefined) ?? '';
+  if (token === '') {
+    throw errors.unauthenticated('No refresh token');
+  }
+
+  const payload = verifyRefreshToken(token);
+  const tokenHash = sha256(token);
+
+  const stored = await RefreshToken.findOne({ tokenHash }).exec();
+
+  if (!stored) {
+    throw errors.tokenInvalid('Refresh token not recognised');
+  }
+
+  // A used token presented again means the token was stolen and replayed.
+  // Revoke the entire family: the real user and the thief both get logged out.
+  if (stored.usedAt) {
+    await RefreshToken.updateMany(
+      { family: stored.family, revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+    ).exec();
+    logger.warn({ userId: String(stored.userId) }, 'refresh token replay detected, family revoked');
+    throw errors.tokenInvalid('Refresh token reused. Session revoked.');
+  }
+
+  if (stored.revokedAt || stored.expiresAt.getTime() < Date.now()) {
+    throw errors.tokenInvalid('Refresh token expired or revoked');
+  }
+
+  const user = await User.findOne({ _id: stored.userId, deletedAt: null }).exec();
+  if (!user || !user.isActive) {
+    throw errors.unauthenticated('Account no longer valid');
+  }
+
+  // Rotate: burn the presented token, issue a fresh pair.
+  stored.usedAt = new Date();
+  await stored.save();
+
+  const expandedPerms = [
+    ...user.permissions,
+    ...Object.entries(user.moduleAccess ?? {})
+      .flatMap(([mod, lvl]) => moduleAccessPermissions(lvl as ModuleAccessLevel, mod)),
+  ];
+
+  const authUser: AuthUser = {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.roleName,
+    permissions: expandedPerms,
+    moduleAccess: user.moduleAccess ?? {},
+    services: user.services ?? [],
+    projectScopeAll: user.projectScopeAll,
+    projectIds: user.projectIds.map(String),
+    clientIds: user.clientIds.map(String),
+  };
+
+  const pair = await issueTokenPair(req, user.id, user.email, stored.family);
+
+  res.cookie(REFRESH_COOKIE, pair.refreshToken, {
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: req.secure || req.headers['x-forwarded-proto'] === 'https',
+    path: '/api/auth',
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+  });
+
+  res.json({
+    ok: true,
+    data: {
+      accessToken: pair.accessToken,
+      user: toClientUser(authUser),
+    },
+  });
+}
+
+export async function logoutController(req: Request, res: Response): Promise<void> {
+  const token = (req.cookies?.[REFRESH_COOKIE] as string | undefined) ?? '';
+
+  if (token !== '') {
+    const stored = await RefreshToken.findOne({ tokenHash: sha256(token) }).exec();
+    if (stored && !stored.revokedAt) {
+      await RefreshToken.updateMany(
+        { family: stored.family, revokedAt: null },
+        { $set: { revokedAt: new Date() } },
+      ).exec();
+    }
+  }
+
+  res.clearCookie(REFRESH_COOKIE, { path: '/api/auth' });
+  res.json({ ok: true, data: null });
+}
+
+export async function meController(req: Request, res: Response): Promise<void> {
+  const user = req.user;
+  if (!user) {
+    throw errors.unauthenticated();
+  }
+
+  res.json({
+    ok: true,
+    data: {
+      user: toClientUser(user),
+    },
+  });
+}
+
+/** Issues a new access plus refresh pair, recording the refresh token hashed. */
+async function issueTokenPair(
+  req: Request,
+  userId: string,
+  _email: string,
+  existingFamily?: string,
+): Promise<{ accessToken: string; refreshToken: string }> {
+  const user = await User.findById(userId).exec();
+  if (!user) {
+    throw errors.unauthenticated('Account no longer valid');
+  }
+
+  const expandedPerms = [
+    ...user.permissions,
+    ...Object.entries(user.moduleAccess ?? {})
+      .flatMap(([mod, lvl]) => moduleAccessPermissions(lvl as ModuleAccessLevel, mod)),
+  ];
+
+  const authUser: AuthUser = {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.roleName,
+    permissions: expandedPerms,
+    moduleAccess: user.moduleAccess ?? {},
+    services: user.services ?? [],
+    projectScopeAll: user.projectScopeAll,
+    projectIds: user.projectIds.map(String),
+    clientIds: user.clientIds.map(String),
+  };
+
+  const accessToken = signAccessToken(authUser);
+
+  const family = existingFamily ?? crypto.randomUUID();
+  const refreshToken = signRefreshToken({ sub: userId, family });
+
+  await RefreshToken.create({
+    userId,
+    tokenHash: sha256(refreshToken),
+    family,
+    expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    ip: clientIp(req),
+    userAgent: String(req.headers['user-agent'] ?? ''),
+  });
+
+  return { accessToken, refreshToken };
+}
+
+function toClientUser(user: AuthUser) {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    permissions: user.permissions,
+    moduleAccess: user.moduleAccess,
+    projectScopeAll: user.projectScopeAll,
+    projectIds: user.projectIds,
+    clientIds: user.clientIds,
+  };
+}

@@ -1,0 +1,192 @@
+import { MODULES, PERMISSIONS } from './permissions.js';
+
+/**
+ * Role catalogue seed.
+ *
+ * Lives here rather than in scripts/seed.ts because the roles are not only
+ * seeded once — the app syncs them on every boot so that a role added by an
+ * operator to the codebase shows up without a manual seed run. See
+ * seed-sync.ts.
+ */
+
+export interface RoleSeed {
+  name: string;
+  label: string;
+  description: string;
+  projectScopeAll: boolean;
+  approvalLimit: number;
+  permissions: string[];
+}
+
+export const ROLES: RoleSeed[] = [
+  {
+    name: 'superadmin',
+    label: 'Super Admin',
+    description: 'Approves user logins and manages roles. User creation is the developer panel’s job.',
+    projectScopeAll: true,
+    approvalLimit: Number.MAX_SAFE_INTEGER,
+    // admin:create is intentionally absent: user creation belongs to the developer panel.
+    // Super admin reviews and approves accounts the developer creates.
+    permissions: PERMISSIONS.filter((p) => p !== 'admin:create'), // includes admin:delete
+  },
+  {
+    name: 'ceo',
+    label: 'CEO',
+    description: 'Sees every project and every branch. Approves without limit.',
+    projectScopeAll: true,
+    approvalLimit: Number.MAX_SAFE_INTEGER,
+    permissions: PERMISSIONS.filter((p) => !p.startsWith('admin:delete')),
+  },
+  {
+    name: 'pmcdirector',
+    label: 'PMC Project Director',
+    description: 'Branch head. Two projects, high approval limit.',
+    projectScopeAll: false,
+    approvalLimit: 20_000_000,
+    permissions: [
+      'crm:view', 'project:view', 'project:update', 'project:approve',
+      'procurement:view', 'procurement:approve', 'compliance:view',
+      'compliance:approve', 'boq:view', 'boq:approve', 'dms:view',
+      'dms:approve', 'workflow:view', 'workflow:approve', 'sla:view',
+      'manpower:view', 'she:view', 'she:approve',
+    ],
+  },
+  {
+    name: 'projectmanager',
+    label: 'Project Manager',
+    description: 'Owns one project end to end. Mid approval limit.',
+    projectScopeAll: false,
+    approvalLimit: 5_000_000,
+    permissions: [
+      'crm:view', 'project:view', 'project:update', 'project:approve',
+      'procurement:view', 'procurement:create', 'procurement:update',
+      'procurement:approve', 'compliance:view', 'compliance:update',
+      'boq:view', 'boq:create', 'boq:update', 'dms:view', 'dms:create',
+      'workflow:view', 'workflow:approve', 'sla:view', 'manpower:view',
+      'billing:view', 'billing:create', 'billing:update',
+      'omops:view', 'cmms:view', 'she:view', 'she:approve',
+      'task:view', 'task:create', 'task:update', 'task:approve',
+    ],
+  },
+  {
+    name: 'siteengineer',
+    label: 'Site Engineer',
+    description: 'Site execution. Raises requirements, logs daily reports. Sees all active projects.',
+    projectScopeAll: true,
+    approvalLimit: 0,
+    permissions: [
+      'project:view', 'procurement:view', 'procurement:create',
+      'boq:view', 'omops:view', 'omops:create', 'omops:update',
+      'cmms:view', 'cmms:create', 'cmms:update', 'quality:view',
+      'quality:create', 'she:view', 'she:create', 'dms:view',
+      'workflow:view',
+    ],
+  },
+  {
+    name: 'procurement',
+    label: 'Procurement',
+    description: 'Runs RFQ, vendor offers and purchase orders.',
+    projectScopeAll: false,
+    approvalLimit: 2_500_000,
+    permissions: [
+      'procurement:view', 'procurement:create', 'procurement:update',
+      'procurement:approve', 'project:view', 'boq:view', 'dms:view',
+      'spares:view', 'workflow:view', 'workflow:approve',
+    ],
+  },
+  {
+    name: 'storekeeper',
+    label: 'Store Keeper',
+    description: 'Goods receipt, stock, issue and return.',
+    projectScopeAll: false,
+    approvalLimit: 0,
+    permissions: [
+      'spares:view', 'spares:create', 'spares:update', 'procurement:view',
+      'project:view', 'workflow:view',
+    ],
+  },
+  {
+    name: 'commercialfinance',
+    label: 'Commercial and Finance',
+    description: 'Costing, billing, collection and reports.',
+    projectScopeAll: true,
+    approvalLimit: 10_000_000,
+    permissions: [
+      'project:view', 'procurement:view', 'boq:view', 'sla:view',
+      'billing:view', 'billing:create', 'billing:update', 'billing:approve',
+      'sla:update', 'dms:view', 'dms:create', 'workflow:view',
+      'workflow:approve', 'manpower:view',
+    ],
+  },
+  {
+    name: 'compliance',
+    label: 'Compliance and Documentation',
+    description: 'Compliance registers and document control.',
+    projectScopeAll: true,
+    approvalLimit: 0,
+    permissions: [
+      'compliance:view', 'compliance:create', 'compliance:update',
+      'dms:view', 'dms:create', 'dms:update', 'dms:approve',
+      'project:view', 'workflow:view',
+      'she:view', 'she:create', 'she:approve',
+    ],
+  },
+  {
+    name: 'hr',
+    label: 'HR',
+    description: 'Manpower roster, attendance and competency.',
+    projectScopeAll: true,
+    approvalLimit: 0,
+    permissions: [
+      'manpower:view',
+      'manpower:create',
+      'manpower:update',
+      'project:view',
+      'hr:view',
+      'hr:create',
+      'hr:update',
+      'hr:approve',
+      'task:view',
+      'task:create',
+      'expense:view',
+      'expense:approve',
+    ],
+  },
+  {
+    // Module A to L of the Back-Office & Integration ERP, Rev 0. The Back Office
+    // is the corporate layer that wins the client, signs the contract and hands
+    // a validated Service Order to the verticals, so it needs the full
+    // back-office set and nothing from the vertical suites.
+    name: 'backoffice',
+    label: 'Back Office',
+    description: 'Corporate layer: CRM, contracts, scope allotment, HR, expenses, tasks.',
+    projectScopeAll: true,
+    approvalLimit: 2_000_000,
+    permissions: [
+      'lead:view', 'lead:create', 'lead:update',
+      'contract:view', 'contract:create', 'contract:update', 'contract:approve',
+      'serviceorder:view', 'serviceorder:create', 'serviceorder:update',
+      'hr:view', 'hr:create', 'hr:update',
+      'expense:view', 'expense:create', 'expense:update',
+      'marketing:view', 'marketing:create', 'marketing:update', 'marketing:approve',
+      'calculator:view', 'calculator:create',
+      'task:view', 'task:create', 'task:update',
+      'notification:view',
+      'project:view', 'dms:view', 'dms:create', 'workflow:view',
+    ],
+  },
+  {
+    name: 'developer',
+    label: 'Developer',
+    description: 'Creates user accounts and approves logins. Reads every module. No write to business modules.',
+    projectScopeAll: true,
+    approvalLimit: 0,
+    permissions: [
+      ...MODULES.map((m) => `${m}:view`),
+      'admin:view',
+      'admin:create',
+      'admin:update',
+      'admin:approve',
+    ],
+  },
+];

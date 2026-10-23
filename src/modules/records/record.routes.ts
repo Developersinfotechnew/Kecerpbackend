@@ -1,0 +1,128 @@
+import { Router } from 'express';
+
+import { asyncHandler } from '../../core/middleware/index.js';
+import { authenticate } from '../admin/auth.middleware.js';
+import { requirePerm, scopeProjects } from '../admin/authz.middleware.js';
+import { DataRecord } from './record.model.js';
+import { computeCpm } from './wbs-cpm.service.js';
+import { computeVendorScores } from './vendor-score.service.js';
+import {
+  createRecordController,
+  createTypeController,
+  deleteRecordController,
+  deleteTypeController,
+  fieldVocabularyController,
+  getRecordController,
+  getTypeController,
+  listRecordsController,
+  listTypesController,
+  updateRecordController,
+  updateTypeController,
+} from './record.controller.js';
+
+/**
+ * Record engine routes.
+ *
+ * Authentication is the only gate applied here at the router level. The
+ * per-type permission is checked inside each controller, because it depends on
+ * the type being addressed: a compliance register needs `compliance:create`,
+ * a risk register needs `quality:create`. A static `requirePerm` on the route
+ * cannot express that, since the type is a path parameter.
+ *
+ * Type management is different. Editing the metadata itself is a platform act,
+ * so those routes gate on `admin:*` directly.
+ */
+export const recordRouter = Router();
+
+recordRouter.use(authenticate);
+
+// Field-type vocabulary for the admin type editor.
+recordRouter.get('/vocabulary', asyncHandler(fieldVocabularyController));
+
+// ---- type catalogue ----
+recordRouter.get('/types', asyncHandler(listTypesController));
+recordRouter.get('/types/:key', asyncHandler(getTypeController));
+
+recordRouter.post(
+  '/types',
+  requirePerm('admin:create'),
+  asyncHandler(createTypeController),
+);
+recordRouter.patch(
+  '/types/:id',
+  requirePerm('admin:update'),
+  asyncHandler(updateTypeController),
+);
+recordRouter.delete(
+  '/types/:id',
+  requirePerm('admin:delete'),
+  asyncHandler(deleteTypeController),
+);
+
+// ---- CPM: register before the generic routes so the path is not swallowed by :key ----
+
+/**
+ * Critical path computation for a project's WBS.
+ *
+ * Gated on engineering:view — the same permission that reads the WBS register.
+ * Reads all WBS rows for the project and runs forward and backward pass.
+ * The result is a live computation, not a stored value.
+ */
+recordRouter.get(
+  '/wbs-critical-path',
+  requirePerm('engineering:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const projectId = String(req.query.projectId ?? '');
+    if (!projectId) {
+      res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'projectId is required' } });
+      return;
+    }
+
+    const result = await computeCpm(projectId);
+    res.json({ ok: true, data: result });
+  }),
+);
+
+// ---- vendor performance auto-score ----
+
+/**
+ * Computes and persists a vendor performance row for every vendor in scope.
+ * Gated on procurement:view. Read-only from the caller's perspective: the
+ * scores land in vendor_performance as rows; the endpoint returns them so a
+ * screen can render the grade card immediately.
+ */
+recordRouter.get(
+  '/vendor-scores',
+  requirePerm('procurement:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const scope = scopeProjects(user);
+    let projectIds: string[];
+    if (scope.all) {
+      const all = await DataRecord.distinct('projectId', { deletedAt: null, isActive: true });
+      projectIds = all.filter((v) => v !== null).map((v) => String(v));
+    } else {
+      projectIds = scope.ids;
+    }
+
+    if (projectIds.length === 0) {
+      res.json({ ok: true, data: { scored: [], noHistory: [] } });
+      return;
+    }
+
+    const result = await computeVendorScores(projectIds);
+    res.json({ ok: true, data: result });
+  }),
+);
+
+// ---- records ----
+recordRouter.get('/:key', asyncHandler(listRecordsController));
+recordRouter.get('/:key/:id', asyncHandler(getRecordController));
+recordRouter.post('/:key', asyncHandler(createRecordController));
+recordRouter.patch('/:key/:id', asyncHandler(updateRecordController));
+recordRouter.delete('/:key/:id', asyncHandler(deleteRecordController));

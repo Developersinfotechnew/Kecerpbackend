@@ -1,0 +1,200 @@
+import { logger } from './core/logger/index.js';
+import { NavEntry, Role } from './modules/admin/index.js';
+import { NAV_SEED } from './modules/admin/nav.seed.js';
+import { ROLES } from './modules/admin/role.seed.js';
+import { RecordType } from './modules/records/record-type.model.js';
+import { RECORD_TYPE_SEED } from './modules/records/record.seed.js';
+import { Workflow } from './modules/workflow/workflow.model.js';
+import { Project } from './modules/project/project.model.js';
+import { User } from './modules/admin/user.model.js';
+import { WORKFLOW_SEED } from './modules/workflow/workflow.seed.js';
+import { backfillMissingApprovals, backfillStuckStepOne } from './modules/records/approval-backfill.js';
+
+/**
+ * Catalogue sync, run on every boot.
+ *
+ * The nav catalogue, roles, workflow definitions and record types are all
+ * code-defined. Without this, they only reach the database through a manual
+ * `npm run seed`, which means every catalogue entry added to the code is
+ * invisible until someone remembers to re-seed.
+ *
+ * That is a real failure mode: a role that exists in code but not in Mongo
+ * returns 403 for everyone; a nav entry that exists in code but not in Mongo
+ * never appears in any sidebar. Both looked like code bugs and neither was one.
+ *
+ * Each catalogue syncs independently. An operator can still edit the records
+ * in the admin UI — these upserts only add missing keys and refresh the
+ * code-owned fields.
+ *
+ * Tradeoff: for system catalogues the code wins over a database edit. Editing
+ * a role's permissions in Mongo directly is overwritten at the next restart.
+ * That is deliberate; the code is the source of truth for system catalogues.
+ */
+
+let syncing: Promise<void> | null = null;
+
+/**
+ * Syncs every code-defined catalogue into the database.
+ *
+ * Runs at most once concurrently. A boot that hits two catalogue gaps in quick
+ * succession shares one sync rather than racing two upsert loops.
+ */
+export function syncCatalogues(): Promise<void> {
+  if (syncing) return syncing;
+
+  syncing = (async () => {
+    try {
+      // Catalogue upserts first, in parallel. Then the approval backfill, which
+      // depends on the workflow definitions having just landed, so it runs
+      // after syncWorkflows and not alongside it.
+      await Promise.all([
+        syncNavEntries(),
+        syncRoles(),
+        syncWorkflows(),
+        syncRecordTypes(),
+        syncUserClientIds(),
+      ]);
+
+      try {
+        await backfillMissingApprovals();
+        await backfillStuckStepOne();
+      } catch (err) {
+        logger.warn({ err }, 'approval backfill failed');
+      }
+    } catch (err) {
+      logger.warn({ err }, 'catalogue sync failed');
+    } finally {
+      syncing = null;
+    }
+  })();
+
+  return syncing;
+}
+
+async function syncNavEntries(): Promise<void> {
+  let upserted = 0;
+
+  for (const entry of NAV_SEED) {
+    const res = await NavEntry.findOneAndUpdate(
+      { path: entry.path },
+      { $set: { ...entry, isActive: true } },
+      { upsert: true, new: true },
+    ).exec();
+    upserted += res ? 1 : 0;
+  }
+
+  logger.info({ count: upserted }, 'nav entries synced');
+}
+
+async function syncRoles(): Promise<void> {
+  let upserted = 0;
+
+  for (const seed of ROLES) {
+    const res = await Role.findOneAndUpdate(
+      { name: seed.name },
+      {
+        $set: {
+          label: seed.label,
+          description: seed.description,
+          permissions: seed.permissions,
+          projectScopeAll: seed.projectScopeAll,
+          approvalLimit: seed.approvalLimit,
+          isSystem: true,
+        },
+        $setOnInsert: { name: seed.name },
+      },
+      { upsert: true, new: true },
+    ).exec();
+    upserted += res ? 1 : 0;
+  }
+
+  logger.info({ count: upserted }, 'roles synced');
+}
+
+async function syncWorkflows(): Promise<void> {
+  let upserted = 0;
+
+  for (const seed of WORKFLOW_SEED) {
+    // A chain a superadmin has edited is `customized: true`. The seed is the
+    // starting point, not the source of truth: once a human rewrites a chain,
+    // the boot sync must not clobber it. Leave customized workflows alone.
+    const existing = await Workflow.findOne({ key: seed.key }).exec();
+    if (existing?.customized) continue;
+
+    const res = await Workflow.findOneAndUpdate(
+      { key: seed.key },
+      {
+        $set: {
+          label: seed.label,
+          description: seed.description,
+          entity: seed.entity,
+          steps: seed.steps,
+          isActive: true,
+          deletedAt: null,
+        },
+        $setOnInsert: { key: seed.key },
+      },
+      { upsert: true, new: true },
+    ).exec();
+    upserted += res ? 1 : 0;
+  }
+
+  logger.info({ count: upserted }, 'workflows synced');
+}
+
+async function syncRecordTypes(): Promise<void> {
+  let upserted = 0;
+
+  for (const seed of RECORD_TYPE_SEED) {
+    const res = await RecordType.findOneAndUpdate(
+      { key: seed.key },
+      {
+        $set: {
+          label: seed.label,
+          description: seed.description,
+          permissionModule: seed.permissionModule,
+          suite: seed.suite,
+          icon: seed.icon,
+          refPrefix: seed.refPrefix,
+          titleField: seed.titleField,
+          fields: seed.fields,
+          isSystem: true,
+          isActive: true,
+          deletedAt: null,
+        },
+        $setOnInsert: { key: seed.key },
+      },
+      { upsert: true, new: true },
+    ).exec();
+    upserted += res ? 1 : 0;
+  }
+
+  logger.info({ count: upserted }, 'record types synced');
+}
+
+/**
+ * Backfills clientIds on users who have projectIds but no clientIds.
+ * Without this, a user created before the client-derivation logic landed
+ * shows an empty sidebar because the nav controller has no client to read
+ * services from. Safe to run every boot: only fills the gap, never overwrites
+ * a user who already has explicit clientIds.
+ */
+async function syncUserClientIds(): Promise<void> {
+  const stale = await User.find({
+    clientIds: { $size: 0 },
+    deletedAt: null,
+  }).exec();
+
+  let fixed = 0;
+  for (const user of stale) {
+    if (user.projectIds.length === 0) continue;
+    const projects = await Project.find({ _id: { $in: user.projectIds } }).select('clientId').exec();
+    if (projects.length === 0) continue;
+    const ids = [...new Set(projects.map((p) => p.clientId))];
+    user.clientIds = ids as unknown as typeof user.clientIds;
+    await user.save();
+    fixed += 1;
+  }
+
+  if (fixed) logger.info({ fixed }, 'user clientIds backfilled');
+}

@@ -1,0 +1,173 @@
+import { logger } from '../../core/logger/index.js';
+import { ApprovalInstance } from '../workflow/approval-instance.model.js';
+import { start } from '../workflow/workflow.service.js';
+import { DataRecord } from './record.model.js';
+import { TRIGGER_SPECS, TRIGGER_TYPE_KEYS, recordPriority } from './approval-trigger.js';
+import { User } from '../admin/user.model.js';
+import { Workflow } from '../workflow/workflow.model.js';
+
+/**
+ * Boot-time backfill.
+ *
+ * Records created before the create-time trigger existed have no approval
+ * instance, so they never reach the queue. This pass finds trigger-mapped
+ * records that have no instance yet and opens one for each, mirroring exactly
+ * what `createRecordController` now does on the live path.
+ *
+ * Idempotent: a record that already has an instance (any status) is skipped,
+ * and the partial unique index on pending instances is a second guard. Safe
+ * to run on every boot; after the first run it no-ops in milliseconds.
+ */
+export async function backfillMissingApprovals(): Promise<void> {
+  const records = await DataRecord.find({
+    typeKey: { $in: TRIGGER_TYPE_KEYS },
+    deletedAt: null,
+  })
+    .select('ref typeKey data projectId createdBy')
+    .exec();
+
+  if (records.length === 0) return;
+
+  // One query for every instance that already exists for these references, so
+  // we never spawn a second chain for a document that is already in the queue.
+  const refs = records.map((r) => r.ref);
+  const entityKeys = TRIGGER_TYPE_KEYS;
+  const existing = await ApprovalInstance.find({
+    entity: { $in: entityKeys },
+    entityId: { $in: refs },
+  })
+    .select('entity entityId')
+    .exec();
+
+  const hasInstance = new Set(existing.map((i) => `${i.entity}:${i.entityId}`));
+
+  let opened = 0;
+
+  for (const record of records) {
+    const key = `${record.typeKey}:${record.ref}`;
+    if (hasInstance.has(key)) continue;
+
+    const spec = TRIGGER_SPECS[record.typeKey];
+    if (!spec) continue;
+
+    const raw = record.data?.[spec.amountField];
+    const amount = (typeof raw === 'number' ? raw : Number(raw ?? 0)) * spec.toRupees;
+    const safeAmount = Number.isFinite(amount) && amount >= 0 ? amount : 0;
+
+    const createdBy = record.createdBy;
+    if (!createdBy?.id) {
+      // No creator to attribute the chain to; skip rather than forge an id.
+      continue;
+    }
+
+    try {
+      const result = await start({
+        workflowKey: spec.workflowKey,
+        entity: record.typeKey,
+        entityId: record.ref,
+        projectId: record.projectId ? String(record.projectId) : null,
+        amount: safeAmount,
+        requestedBy: createdBy.id,
+        requestedByEmail: createdBy.email ?? '',
+        priority: recordPriority(record),
+      });
+
+      if (result.id) {
+        opened += 1;
+
+        // Stamp the record so the register's stage and approval pointer match
+        // the live path. Without this, a backfilled record keeps showing
+        // "Site requirement" even though the chain is now running.
+        const full = await DataRecord.findById(record._id).exec();
+        if (full && !full.data.approvalId) {
+          full.data.approvalId = result.id;
+          if (record.typeKey === 'purchase_requirements' && !full.data.stage) {
+            full.data.stage = 'Commercial approval';
+          }
+          full.markModified('data');
+          await full.save();
+        }
+
+        logger.info(
+          { ref: record.ref, workflowKey: spec.workflowKey, status: result.status },
+          'backfill: approval chain opened',
+        );
+      }
+    } catch (err) {
+      // The partial unique index can reject a near-simultaneous open; or the
+      // workflow may be missing. Log and keep going — one bad row must not
+      // abort the whole pass.
+      logger.warn({ ref: record.ref, workflowKey: spec.workflowKey, err: String(err) }, 'backfill: failed to open approval chain');
+    }
+  }
+
+  if (opened > 0) {
+    logger.info({ opened }, 'approval backfill complete');
+  }
+}
+
+/**
+ * One-time migration: advance chains stuck at step 1.
+ *
+ * Before the auto-advance was added to start(), a chain opened by a user whose
+ * role owns step 1 parked there waiting for a self-approval. Those instances
+ * never reached step 2 (e.g. commercial). This pass finds them and moves them
+ * forward, recording the step-1 action as the creator's auto-approval.
+ *
+ * Idempotent: only touches pending instances at step 1 whose creator owns that
+ * step's role. Once advanced, currentStep no longer equals 1, so re-runs
+ * no-op. Safe to call on every boot.
+ */
+export async function backfillStuckStepOne(): Promise<void> {
+  const pending = await ApprovalInstance.find({
+    status: 'pending',
+    currentStep: 1,
+    deletedAt: null,
+  }).exec();
+
+  if (pending.length === 0) return;
+
+  const workflows = await Workflow.find({ isActive: true, deletedAt: null })
+    .select('key steps')
+    .exec();
+  const wfMap = new Map(workflows.map((w) => [w.key, w.steps]));
+
+  let moved = 0;
+
+  for (const inst of pending) {
+    const steps = wfMap.get(inst.workflowKey);
+    if (!steps) continue;
+    const step1 = steps.find((s) => s.order === 1);
+    if (!step1) continue;
+
+    // Only advance when the creator already owns step 1's role.
+    const creator = await User.findById(inst.requestedBy).select('roleName name').exec();
+    if (!creator || creator.roleName !== step1.role) continue;
+
+    inst.actions.push({
+      stepOrder: 1,
+      role: step1.role,
+      actorId: inst.requestedBy,
+      actorEmail: inst.requestedByEmail,
+      actorName: creator.name ?? '',
+      action: 'approved',
+      remark: 'Auto-approved on submission (backfilled) — the creator owns this step.',
+      at: new Date(),
+    });
+
+    const second = steps[1];
+    if (second) {
+      inst.currentStep = second.order;
+    } else {
+      inst.status = 'approved';
+      inst.completedAt = new Date();
+    }
+
+    await inst.save();
+    moved += 1;
+  }
+
+  if (moved > 0) {
+    logger.info({ moved }, 'step-one stuck chains advanced');
+  }
+}

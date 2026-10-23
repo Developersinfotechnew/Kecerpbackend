@@ -1,0 +1,371 @@
+import { Router } from 'express';
+
+import { asyncHandler } from '../../core/middleware/index.js';
+import { authenticate } from '../admin/auth.middleware.js';
+import { requirePerm, requireRole, scopeProjects } from '../admin/authz.middleware.js';
+import { ProjectTeam } from '../project/project-team.model.js';
+import { act, awaitingFor, cancel, historyFor, queueFor, returnedBy, resubmit, start, getInstanceTrail, type HistoryStatus } from './workflow.service.js';
+import { TRIGGER_TYPE_KEYS, recordPriority } from '../records/approval-trigger.js';
+import { DataRecord } from '../records/record.model.js';
+import {
+  createChainController,
+  deleteChainController,
+  getInstanceController,
+  listChainsController,
+  listInstancesController,
+  matrixController,
+  updateChainController,
+} from './workflow-admin.controller.js';
+
+export const workflowRouter = Router();
+
+workflowRouter.use(authenticate);
+
+/**
+ * The unified approval queue. Every module's pending items land here, so an
+ * approver has one inbox instead of eight.
+ */
+workflowRouter.get(
+  '/queue',
+  requirePerm('workflow:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const items = await queueFor(user.id, user.role, scopeProjects(user));
+
+    res.json({ ok: true, data: items });
+  }),
+);
+
+/**
+ * The resubmission queue. Documents an approver returned to the caller for
+ * correction, waiting on them to fix and send back into the chain.
+ */
+workflowRouter.get(
+  '/awaiting',
+  requirePerm('workflow:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const items = await awaitingFor(user.id, scopeProjects(user));
+
+    res.json({ ok: true, data: items });
+  }),
+);
+
+/**
+ * An approver's own returns still awaiting resubmission.
+ *
+ * The mirror of /awaiting. Where /awaiting answers "what is waiting on me,
+ * the requester, to fix", this answers "what did I return that is still
+ * sitting with someone". Same role gate: workflow:view.
+ */
+workflowRouter.get(
+  '/returned-by-me',
+  requirePerm('workflow:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const items = await returnedBy(user.id, scopeProjects(user));
+
+    res.json({ ok: true, data: items });
+  }),
+);
+
+/**
+ * Full lifecycle history for this user.
+ *
+ * Every instance the user raised or decided on, filterable by status. This is
+ * the "maintain each record like pending, returned, rejected, approved" view:
+ * one record's journey, per user. Gated on workflow:view.
+ */
+workflowRouter.get(
+  '/history',
+  requirePerm('workflow:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const status = req.query.status as HistoryStatus | undefined;
+    const valid: Array<HistoryStatus | undefined> = [
+      'pending', 'returned', 'rejected', 'approved', 'cancelled', undefined,
+    ];
+    const safeStatus = valid.includes(status) ? status : undefined;
+
+    const items = await historyFor(user.id, scopeProjects(user), safeStatus);
+
+    res.json({ ok: true, data: items });
+  }),
+);
+
+/**
+ * Starts an approval chain. Modules call this; it is not a user-facing
+ * endpoint. Gated on workflow:create so only a module or an admin can open a
+ * chain directly.
+ */
+workflowRouter.post(
+  '/instances',
+  requirePerm('workflow:create'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const body = req.body as {
+      workflowKey?: string;
+      entity?: string;
+      entityId?: string;
+      projectId?: string | null;
+      amount?: number;
+    };
+
+    if (!body.workflowKey || !body.entity || !body.entityId) {
+      res.status(422).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: 'workflowKey, entity and entityId are required',
+        },
+      });
+      return;
+    }
+
+    const result = await start({
+      workflowKey: body.workflowKey,
+      entity: body.entity,
+      entityId: body.entityId,
+      projectId: body.projectId ?? null,
+      amount: body.amount ?? 0,
+      requestedBy: user.id,
+      requestedByEmail: user.email,
+      // Only record-engine documents carry a priority. Project-creation chains
+      // have no register behind them, so pass nothing and let the queue fall
+      // back to Medium.
+      priority: TRIGGER_TYPE_KEYS.includes(body.entity)
+        ? recordPriority(
+            await DataRecord.findOne({ typeKey: body.entity, ref: body.entityId, deletedAt: null }).select('data').exec(),
+          )
+        : undefined,
+    });
+
+    res.status(201).json({ ok: true, data: result });
+  }),
+);
+
+/** Records one actor's decision on one step. */
+workflowRouter.post(
+  '/instances/:id/act',
+  requirePerm('workflow:approve'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const body = req.body as {
+      action?: 'approve' | 'reject' | 'return';
+      remark?: string;
+    };
+
+    if (!body.action) {
+      res.status(422).json({
+        ok: false,
+        error: { code: 'VALIDATION_FAILED', message: 'action is required' },
+      });
+      return;
+    }
+
+    // Express 5 types a route param as string | string[]; this route has a
+    // single :id segment, so flatten to a string.
+    const id = String(req.params.id ?? '');
+    if (!id) {
+      res.status(422).json({
+        ok: false,
+        error: { code: 'VALIDATION_FAILED', message: 'id is required' },
+      });
+      return;
+    }
+
+    const isPlatform = user.role === 'superadmin' || user.role === 'ceo';
+    const skipTeamGate = user.projectScopeAll || isPlatform;
+
+    const result = await act({
+      instanceId: id,
+      actorId: user.id,
+      actorEmail: user.email,
+      actorName: user.name,
+      actorRole: user.role,
+      // Team gate: scoped users must be on the project team. Users with
+      // projectScopeAll or platform roles skip it, consistent with queueFor.
+      teamMember: skipTeamGate ? true : await isTeamMemberForInstance(id, user.id, user.role),
+      action: body.action,
+      remark: body.remark ?? '',
+    });
+
+    res.json({ ok: true, data: result });
+  }),
+);
+
+/**
+ * Resubmits a returned item back into the chain.
+ *
+ * Gated on workflow:view, not workflow:approve. Resubmission is the
+ * requester acting on their own document — not an approver taking a step —
+ * so it must not depend on the approver permission. The service enforces
+ * ownership regardless: only the user the item is awaiting may resubmit.
+ */
+workflowRouter.post(
+  '/instances/:id/resubmit',
+  requirePerm('workflow:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const body = req.body as { remark?: string };
+
+    const id = String(req.params.id ?? '');
+    if (!id) {
+      res.status(422).json({
+        ok: false,
+        error: { code: 'VALIDATION_FAILED', message: 'id is required' },
+      });
+      return;
+    }
+
+    const result = await resubmit({
+      instanceId: id,
+      actorId: user.id,
+      actorEmail: user.email,
+      actorName: user.name,
+      remark: body.remark ?? '',
+    });
+
+    res.json({ ok: true, data: result });
+  }),
+);
+
+/**
+ * The decision trail for one instance, without the admin gate.
+ *
+ * Any user who can view the workflow may read the notes that earlier
+ * approvers left on a document. This is what the queue's "View earlier notes"
+ * link uses; it is deliberately not under /admin so a regular approver is not
+ * blocked by admin:view.
+ */
+workflowRouter.get(
+  '/instances/:id/trail',
+  requirePerm('workflow:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const id = String(req.params.id ?? '');
+    if (!id) {
+      res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'id is required' } });
+      return;
+    }
+
+    const trail = await getInstanceTrail(id);
+    res.json({ ok: true, data: trail });
+  }),
+);
+
+workflowRouter.post(
+  '/instances/:id/cancel',
+  requirePerm('admin:update'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const id = String(req.params.id ?? '');
+    if (!id) {
+      res.status(422).json({
+        ok: false,
+        error: { code: 'VALIDATION_FAILED', message: 'id is required' },
+      });
+      return;
+    }
+
+    await cancel(id, user.role);
+    res.json({ ok: true, data: { id } });
+  }),
+);
+
+/**
+ * Admin surface for the approval chain engine.
+ *
+ * Gated on admin:view — the chain definitions and full instance history are
+ * management data, not the daily queue any approver uses.
+ */
+workflowRouter.get(
+  '/admin/chains',
+  requirePerm('admin:view'),
+  asyncHandler(listChainsController),
+);
+
+workflowRouter.get(
+  '/admin/matrix',
+  requirePerm('admin:view'),
+  asyncHandler(matrixController),
+);
+
+workflowRouter.get(
+  '/admin/instances',
+  requirePerm('admin:view'),
+  asyncHandler(listInstancesController),
+);
+
+workflowRouter.get(
+  '/admin/instances/:id',
+  requirePerm('admin:view'),
+  asyncHandler(getInstanceController),
+);
+
+/**
+ * Chain configuration writes. The approval matrix is the backbone of who may
+ * approve what, so reconfiguring it is reserved to the superadmin role. Every
+ * write marks the chain `customized`, which the boot seed then respects.
+ */
+workflowRouter.post(
+  '/admin/chains',
+  requireRole('superadmin'),
+  asyncHandler(createChainController),
+);
+
+workflowRouter.patch(
+  '/admin/chains/:id',
+  requireRole('superadmin'),
+  asyncHandler(updateChainController),
+);
+
+workflowRouter.delete(
+  '/admin/chains/:id',
+  requireRole('superadmin'),
+  asyncHandler(deleteChainController),
+);
+
+/**
+ * Does this user hold the step's role on the team for the instance's project?
+ *
+ * Loads the instance's projectId, then checks the ProjectTeam collection for
+ * a membership with that userId and the current step's role. Platform roles
+ * (superadmin, ceo) skip the check; the service layer still enforces them.
+ */
+async function isTeamMemberForInstance(
+  instanceId: string,
+  userId: string,
+  stepRole: string,
+): Promise<boolean> {
+  if (stepRole === 'superadmin' || stepRole === 'ceo') return true;
+  const inst = await import('./approval-instance.model.js').then((m) =>
+    m.ApprovalInstance.findOne({ _id: instanceId }).select('projectId').exec(),
+  );
+  if (!inst?.projectId) return false;
+  const member = await ProjectTeam.findOne({
+    projectId: inst.projectId,
+    userId,
+    role: stepRole,
+    deletedAt: null,
+  }).exec();
+  return Boolean(member);
+}

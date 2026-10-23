@@ -1,0 +1,190 @@
+import { Schema, model, type Document, type Types } from 'mongoose';
+
+/**
+ * Record type — the metadata that defines a register.
+ *
+ * This is the loose-coupling payoff. A "compliance register", a "risk register",
+ * an "action tracker", a "spares catalogue" are all the same shape: a named list
+ * of typed fields. An admin creates the type here and the register exists; no
+ * model, controller, route or React file is written or deployed.
+ *
+ * A record type is deliberately NOT a general schema language. It covers the
+ * registers that are a list of rows with a status and an owner. Anything with
+ * real behaviour — approvals, money movement, stock ledgers — stays a typed
+ * module, because those need transactional guarantees this engine will not give.
+ */
+
+export const FIELD_TYPES = [
+  'text',
+  'textarea',
+  'number',
+  'currency',
+  'percent',
+  'date',
+  'select',
+  'status',
+  'ref',
+  'boolean',
+  'file',
+] as const;
+export type FieldType = (typeof FIELD_TYPES)[number];
+
+export const REF_TARGETS = ['project', 'user', 'client'] as const;
+export type RefTarget = (typeof REF_TARGETS)[number];
+
+export interface IRecordField {
+  /** Stable machine key. Never change it once records exist against the type. */
+  key: string;
+  label: string;
+  type: FieldType;
+
+  required: boolean;
+
+  /** Allowed values for `select` and `status`. */
+  options: string[];
+
+  /** Target collection for `ref`. Empty string for every other type. */
+  refType: RefTarget | '';
+
+  /** Right-align numeric and currency columns. */
+  align: 'left' | 'right';
+  listColumn: boolean;
+
+  /** Default for `status` fields, and the initial value of a new record. */
+  defaultValue: string;
+
+  sortOrder: number;
+
+  // --- validation constraints (VR rules) ---
+
+  /** Minimum value for number/currency/percent. undefined = no lower bound. */
+  min?: number;
+
+  /** Maximum value for number/currency/percent. undefined = no upper bound. */
+  max?: number;
+
+  /** Maximum characters for text/textarea. undefined = no limit. */
+  maxLen?: number;
+
+  /** Anchor JS regex pattern string for text fields. undefined = no pattern check. */
+  pattern?: string;
+}
+
+export interface IRecordType extends Document {
+  _id: Types.ObjectId;
+
+  /** URL-safe key, used in the route: /register/<key>. */
+  key: string;
+  label: string;
+  description: string;
+
+  /** Permission module this register is gated on: `<module>:view|create|...`. */
+  permissionModule: string;
+
+  suite: 'backoffice' | 'epc' | 'pmc' | 'eptp' | 'om' | 'shared';
+  icon: string;
+
+  /** Human reference prefix, e.g. "CMP" produces CMP-0042. */
+  refPrefix: string;
+
+  fields: IRecordField[];
+
+  /** Field key whose value labels a record in a picker. Falls back to `ref`. */
+  titleField: string;
+
+  isSystem: boolean;
+  isActive: boolean;
+
+  deletedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const fieldSchema = new Schema<IRecordField>(
+  {
+    key: {
+      type: String,
+      required: true,
+      trim: true,
+      match: [/^[a-z][a-zA-Z0-9]*$/, 'Field key must be camelCase, starting lowercase'],
+    },
+    label: { type: String, required: true, trim: true },
+    type: { type: String, enum: FIELD_TYPES, required: true },
+
+    required: { type: Boolean, default: false },
+
+    options: { type: [String], default: [] },
+
+    refType: { type: String, enum: [...REF_TARGETS, ''], default: '' },
+
+    align: { type: String, enum: ['left', 'right'], default: 'left' },
+    listColumn: { type: Boolean, default: true },
+
+    defaultValue: { type: String, default: '' },
+
+    sortOrder: { type: Number, default: 100 },
+
+    // Validation constraint fields. All optional; absent means no constraint.
+    min: { type: Number, default: undefined },
+    max: { type: Number, default: undefined },
+    maxLen: { type: Number, default: undefined },
+    pattern: { type: String, default: undefined },
+  },
+  { _id: false },
+);
+
+const recordTypeSchema = new Schema<IRecordType>(
+  {
+    key: {
+      type: String,
+      required: true,
+      unique: true,
+      lowercase: true,
+      trim: true,
+      match: [/^[a-z][a-z0-9_]*$/, 'Type key must be lowercase with underscores'],
+    },
+    label: { type: String, required: true, trim: true },
+    description: { type: String, default: '', trim: true },
+
+    permissionModule: { type: String, required: true, trim: true },
+
+    suite: {
+      type: String,
+      enum: ['backoffice', 'epc', 'pmc', 'eptp', 'om', 'shared'],
+      default: 'shared',
+      index: true,
+    },
+    icon: { type: String, default: 'list' },
+
+    refPrefix: { type: String, required: true, uppercase: true, trim: true },
+
+    fields: {
+      type: [fieldSchema],
+      default: [],
+      validate: {
+        validator: (fields: IRecordField[]) => {
+          const keys = fields.map((f) => f.key);
+          return new Set(keys).size === keys.length;
+        },
+        message: 'Field keys must be unique within a record type',
+      },
+    },
+
+    titleField: { type: String, default: '' },
+
+    // Seeded types cannot be deleted, only edited or deactivated. Removing a
+    // type that screens depend on would 404 those screens.
+    isSystem: { type: Boolean, default: false },
+    isActive: { type: Boolean, default: true },
+
+    deletedAt: { type: Date, default: null },
+  },
+  {
+    timestamps: true,
+    collection: 'record_types',
+  },
+);
+
+recordTypeSchema.index({ isActive: 1, suite: 1 });
+
+export const RecordType = model<IRecordType>('RecordType', recordTypeSchema);
