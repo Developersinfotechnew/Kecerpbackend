@@ -13,8 +13,10 @@ build/
 .env.*
 !.env.example
 
-# runtime uploads. Files live on disk next to the backend; never commit them.
-uploads/
+# runtime uploads. Files live on disk next to the backend (top-level uploads/);
+# never commit them. The leading anchor means the source module at
+# src/modules/uploads/ is NOT ignored — only the top-level runtime dir.
+/uploads/
 
 # logs
 logs/
