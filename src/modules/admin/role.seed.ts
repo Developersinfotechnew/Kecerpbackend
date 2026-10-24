@@ -158,7 +158,7 @@ export const ROLES: RoleSeed[] = [
     // a validated Service Order to the verticals, so it needs the full
     // back-office set and nothing from the vertical suites.
     name: 'backoffice',
-    label: 'Back Office',
+    label: 'General',
     description: 'Corporate layer: CRM, contracts, scope allotment, HR, expenses, tasks.',
     projectScopeAll: true,
     approvalLimit: 2_000_000,
