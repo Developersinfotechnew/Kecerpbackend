@@ -1,11 +1,12 @@
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
-import helmetModule from 'helmet';
-// helmet v8 default export is the middleware factory. Under NodeNext module
-// resolution the ESM type entry types the module namespace differently, so the
-// call signature is reached through the default export cast.
-const helmet = ((helmetModule as unknown) as { default: typeof import('helmet').default }).default;
+import helmet from 'helmet';
+// helmet v8 ESM entry exports the factory as the default export. Under NodeNext
+// type resolution in some build environments the call signature is lost, so we
+// widen through `any` to keep both the type check and the runtime import clean.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const createHelmet = helmet as any;
 import { pinoHttp } from 'pino-http';
 
 import { env } from './config/env.js';
@@ -67,7 +68,7 @@ export function createApp(): express.Express {
   });
 
   app.use(
-    helmet({
+    createHelmet({
       // Spread the CSP key only in production. Under exactOptionalPropertyTypes
       // a literal `undefined` is not assignable to helmet's option type, and in
       // dev we want CSP off entirely rather than set to some empty default.
