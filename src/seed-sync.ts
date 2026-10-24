@@ -83,7 +83,31 @@ async function syncNavEntries(): Promise<void> {
     upserted += res ? 1 : 0;
   }
 
-  logger.info({ count: upserted }, 'nav entries synced');
+  // Prune pass. Upserts above only add-or-refresh entries in NAV_SEED; they
+  // never delete. A register that was removed from the seed (e.g. migrated to
+  // the CRM) would otherwise linger in the DB and keep showing in every
+  // sidebar. Register paths are fully code-owned — the admin UI cannot add a
+  // new /registers/* entry by hand the way it can add a custom module — so any
+  // active /registers/* path missing from NAV_SEED is stale and gets disabled,
+  // not hard-deleted. Deactivate, not delete: a DataRecord row still points
+  // at the register, and a hard delete would orphan admin audit references.
+  const seededRegisterPaths = new Set(
+    NAV_SEED.filter((e) => e.path.startsWith('/registers/')).map((e) => e.path),
+  );
+  const orphaned = await NavEntry.find({
+    path: { $regex: '^/registers/' },
+    isActive: true,
+  }).exec();
+
+  let pruned = 0;
+  for (const entry of orphaned) {
+    if (seededRegisterPaths.has(entry.path)) continue;
+    entry.isActive = false;
+    await entry.save();
+    pruned += 1;
+  }
+
+  logger.info({ upserted, pruned }, 'nav entries synced');
 }
 
 async function syncRoles(): Promise<void> {

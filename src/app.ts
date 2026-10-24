@@ -12,7 +12,8 @@ import { adminRouter } from './modules/admin/admin.routes.js';
 import { navRouter } from './modules/admin/nav.routes.js';
 import { workflowRouter } from './modules/workflow/workflow.routes.js';
 import { financeRouter } from './modules/finance/finance.routes.js';
-import { hrRouter } from './modules/hr/hr.routes.js';
+// HR routes unmounted — HR cluster moving to a separate CRM/HR app.
+// import { hrRouter } from './modules/hr/hr.routes.js';
 import { assetsRouter } from './modules/assets/assets.routes.js';
 import { ehsRouter } from './modules/ehs/ehs.routes.js';
 import { inventoryRouter } from './modules/inventory/inventory.routes.js';
@@ -112,7 +113,8 @@ export function createApp(): express.Express {
   app.use('/api/nav', navRouter);
   app.use('/api/workflow', workflowRouter);
   app.use('/api/finance', financeRouter);
-  app.use('/api/hr', hrRouter);
+  // HR routes unmounted — see import comment above.
+  // app.use('/api/hr', hrRouter);
   app.use('/api/assets', assetsRouter);
   app.use('/api/ehs', ehsRouter);
   app.use('/api/inventory', inventoryRouter);
