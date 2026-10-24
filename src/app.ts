@@ -1,7 +1,11 @@
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
-import helmet from 'helmet';
+import helmetModule from 'helmet';
+// helmet v8 default export is the middleware factory. Under NodeNext module
+// resolution the ESM type entry types the module namespace differently, so the
+// call signature is reached through the default export cast.
+const helmet = ((helmetModule as unknown) as { default: typeof import('helmet').default }).default;
 import { pinoHttp } from 'pino-http';
 
 import { env } from './config/env.js';
