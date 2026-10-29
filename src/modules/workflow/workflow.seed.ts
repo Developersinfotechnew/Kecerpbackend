@@ -35,6 +35,89 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     ],
   },
 
+  // ── CR-30: the four missing procurement flows ─────────────────────
+  // Each is its own register row; the chain opens on create and the status
+  // syncs back on decision. The PMC payment split lives here: below 100L the
+  // PMD sanctions, above the CEO. maxAmount 0 = no ceiling.
+  {
+    key: 'po_amendment',
+    label: 'PO amendment',
+    description: 'Amendment to a placed PO: procurement raises, commercial checks, the original approver re-sanctions.',
+    entity: 'po_amendments',
+    steps: [
+      { order: 1, name: 'Procurement check', role: 'procurement', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Commercial / Finance', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Original PO approver', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  {
+    key: 'vendor_payment_release',
+    label: 'Vendor payment release',
+    description: 'Release of a vendor payment: GRN or work verified, commercial clears, PMD or CEO by amount band.',
+    entity: 'vendor_payments',
+    steps: [
+      { order: 1, name: 'GRN / work verification', role: 'procurement', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Commercial / Finance', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'PMC PMD (≤ 100L)', role: 'pmcdirector', minAmount: 0, maxAmount: 10_000_000, parallel: false },
+      { order: 4, name: 'CEO (> 100L)', role: 'ceo', minAmount: 10_000_001, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  {
+    key: 'advance_payment',
+    label: 'Advance payment to vendor',
+    description: 'Advance before delivery: bank guarantee checked, CEO sanctions. The guarantee is the risk control.',
+    entity: 'advance_payments',
+    steps: [
+      { order: 1, name: 'Procurement', role: 'procurement', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Commercial / Finance (bank guarantee checked)', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'CEO', role: 'ceo', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  {
+    key: 'dispatch_clearance',
+    label: 'Pre-dispatch inspection',
+    description: 'QA/QC inspection at the vendor works, then PM approval to dispatch clearance (MDDC).',
+    entity: 'dispatch_clearances',
+    steps: [
+      { order: 1, name: 'QA/QC inspection at vendor works', role: 'compliance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'PM approval', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  // ── CR-25: Scope change approval ─────────────────────────────────────
+  // A post-onboarding change to service lines. Commercial raises it with a
+  // reason and the client addendum; CEO approves. Approval rewrites the
+  // project's enabledStages and re-fans the modules out.
+  {
+    key: 'scope_change_approval',
+    label: 'Scope change approval',
+    description: 'Change of service lines: commercial verifies, CEO approves. Approval switches the project on/off per service.',
+    entity: 'scope_change',
+    steps: [
+      { order: 1, name: 'Commercial verification', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'CEO approval', role: 'ceo', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  // ── CR-22/23: Onboarding approval ──────────────────────────────────────
+  // Commercial raises the onboarding record; this chain gets it to a decision.
+  // On approval the record.service hook auto-creates the project from the row
+  // (client, plant, service selection) and opens the usual activation chain.
+  // No amount band; role-driven at amount 0.
+  {
+    key: 'onboarding_approval',
+    label: 'Onboarding approval',
+    description: 'Client onboarding: commercial verifies, Sr VP Commercial / CEO approve. Approval auto-creates the project.',
+    entity: 'onboarding',
+    steps: [
+      { order: 1, name: 'Commercial verification', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Sr VP Commercial / CEO approval', role: 'ceo', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
   // ── Matrix row 2: BOQ ─────────────────────────────────────────────────
   {
     key: 'boq_approval',
@@ -45,6 +128,11 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
       { order: 1, name: 'Engineering submit', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Commercial review', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 3, name: 'PM / authorized management sanction', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+      // CR-04: the client approves before release. The engineer reviews the
+      // figures, management gives the final sanction. The per-project switch
+      // (clientApprovalsEnabled) lifts both steps when the portal is off.
+      { order: 4, name: 'Client technical review', role: 'clientengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 5, name: 'Client approval / final sanction', role: 'clientmgmt', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -108,6 +196,9 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
       { order: 1, name: 'PM review', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Commercial / Finance impact check', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 3, name: 'Management sanction', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+      // CR-04: client approval of the variation; cost and time impact are
+      // shown on the item. Skipped when the project's client switch is off.
+      { order: 4, name: 'Client approval (cost & time impact)', role: 'clientmgmt', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -120,7 +211,10 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     steps: [
       { order: 1, name: 'Site measurement verification', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Commercial review', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 3, name: 'Finance / Management release', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+      // CR-04: the client certifies the site measurement before the bill is
+      // released. Without certification the release step never opens.
+      { order: 3, name: 'Client measurement certification', role: 'clientengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 4, name: 'Finance / Management release', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -133,7 +227,9 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     steps: [
       { order: 1, name: 'Commissioning lead check', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'PM review', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 3, name: 'Client sign-off where applicable', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+      // CR-17: the client sign-off is the client's own role now, not a KEC
+      // staff member certifying on their behalf.
+      { order: 3, name: 'Client sign-off where applicable', role: 'clientmgmt', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -146,7 +242,9 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     steps: [
       { order: 1, name: 'PM review', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Management sign-off', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 3, name: 'Client acknowledgment', role: 'ceo', minAmount: 0, maxAmount: 0, parallel: false },
+      // CR-16: the acknowledgment is the client's own role, not the CEO
+      // certifying on their behalf.
+      { order: 3, name: 'Client acknowledgment', role: 'clientmgmt', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -204,15 +302,65 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
 
   // ── ITP hold point sign-off ────────────────────────────────────────────
   // A hold point cannot be passed without inspection. QA/QC inspects, the
-  // client (represented by the director) witnesses and signs off.
+  // client (clientengineer) witnesses, then the director signs off.
   {
     key: 'itp_hold_point',
     label: 'ITP hold point sign-off',
-    description: 'Inspection and test plan hold point: inspect, witness, sign off.',
+    description: 'Inspection and test plan hold point: inspect, client witness, director sign-off.',
     entity: 'itp',
     steps: [
       { order: 1, name: 'QA/QC inspection', role: 'compliance', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 2, name: 'Client / director witness and sign-off', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Client witness', role: 'clientengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Director sign-off', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  // ── Performance test witness ───────────────────────────────────────────
+  // CR-17: the client witnesses each guarantee parameter, then the PM
+  // accepts the result. No amount band; role-driven.
+  {
+    key: 'performance_test',
+    label: 'Performance test witness',
+    description: 'Guarantee parameter test: engineer records the result, client witnesses, PM accepts.',
+    entity: 'performance_test',
+    steps: [
+      { order: 1, name: 'Engineering test record', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Client witness', role: 'clientengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'PM acceptance', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  // ── Drawing / document approval (CR-05) ────────────────────────────────
+  // Engineer submits with a revision, PM releases, the client engineer gives
+  // the A/B/C/D review code. C (Returned) auto-creates a resubmission task
+  // and the new revision is a new row — the old revision is kept. The
+  // transmittal log row closes with the decision. No amount band; role-driven.
+  {
+    key: 'drawing_approval',
+    label: 'Drawing / document approval',
+    description: 'Drawing or document release: engineer submits, PM releases, client review code A/B/C/D.',
+    entity: 'drawing',
+    steps: [
+      { order: 1, name: 'Engineer submit (revision)', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'PM review and release', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Client review code', role: 'clientengineer', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  // ── Milestone completion & certification (CR-06) ───────────────────────
+  // PM marks complete with evidence, the PMC director confirms, the client
+  // certifies (approve / return). On certification the linked payment
+  // milestone moves to "Due" and commercial can invoice. No amount band;
+  // role-driven.
+  {
+    key: 'milestone_certification',
+    label: 'Milestone completion & certification',
+    description: 'Milestone complete: PM evidences, PMC director confirms, client certifies. Certified milestones move payment to Due.',
+    entity: 'milestone',
+    steps: [
+      { order: 1, name: 'PM completion claim (evidence)', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'PMC director confirmation', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Client certification', role: 'clientmgmt', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 

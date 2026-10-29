@@ -153,6 +153,22 @@ export interface IProject extends Document {
   /** Open action items counted from the action tracker. Cached on the project. */
   openActions: number;
 
+  /**
+   * CR-04: whether this project uses the two-way client approval portal.
+   * When true, the client step in an approval flow routes to a client role.
+   * When false, KEC uploads the client's signed copy / email as evidence
+   * instead, and the client roles' steps are skipped. Defaults to true so a
+   * new project behaves as a portal client until told otherwise.
+   */
+  clientApprovalsEnabled: boolean;
+
+  /**
+   * CR-13: the daily time by which the PM must submit the day's progress
+   * report. Format "HH:MM" in project-local time; the escalation checker
+   * alerts past it. Configurable per project, default 8:00 PM.
+   */
+  dprCutoffTime: string;
+
   status: ProjectStatus;
 
   managerId: Types.ObjectId | null;
@@ -248,6 +264,10 @@ const projectSchema = new Schema<IProject>(
     crmAccountId: { type: String, default: '', trim: true },
     crmDealId: { type: String, default: '', trim: true },
     dmsFolderId: { type: String, default: '', trim: true },
+
+    clientApprovalsEnabled: { type: Boolean, default: true },
+
+    dprCutoffTime: { type: String, default: '20:00' },
 
     managerId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
 

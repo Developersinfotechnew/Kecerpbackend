@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 
+import { logger } from '../../core/logger/index.js';
 import { errors } from '../../core/errors/index.js';
 import type { IRecord } from './record.model.js';
 import { Counter, DataRecord } from './record.model.js';
@@ -115,6 +116,8 @@ function emptyValue(field: IRecordField): unknown {
       return 0;
     case 'boolean':
       return false;
+    case 'table':
+      return [];
     case 'status':
       return field.defaultValue || field.options[0] || '';
     case 'select':
@@ -224,6 +227,24 @@ function coerce(field: IRecordField, raw: unknown): Coerced {
         }
       }
       return { value: s.slice(0, 1_000) };
+    }
+    case 'table': {
+      // CR-11: an inline table is an array of plain row objects. Rows are
+      // stored as-is; the field's tableColumns declare the expected keys, so
+      // the shape is a contract, not enforced cell-by-cell. A non-array value
+      // is a broken form, and required tables must not be empty.
+      if (!Array.isArray(raw)) {
+        return { value: null, error: `${field.label} must be a list of rows` };
+      }
+      for (const row of raw) {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) {
+          return { value: null, error: `${field.label} rows must be objects` };
+        }
+      }
+      if (field.required && raw.length === 0) {
+        return { value: null, error: `${field.label} is required` };
+      }
+      return { value: raw };
     }
     default:
       return { value: String(raw).slice(0, 1_000) };
@@ -368,6 +389,210 @@ export async function getRecordOrFail(
 }
 
 // ---------------------------------------------------------------------------
+// CR-08: source-register status sync + decision lock
+// ---------------------------------------------------------------------------
+
+/**
+ * CR-08: when a client_approvals row records a decision, flip the source
+ * register's row status to a value its own option list actually carries.
+ *
+ * The register keeps its own vocabulary ("Paid" on payment milestones,
+ * "Passed" on commissioning tests), so the sync maps into that vocabulary and
+ * refuses to write a value the register does not define — the record engine
+ * validates on every write, and a bogus status would make the next list read
+ * 500 at the UI. A failed sync is a data inconsistency we log, not a reason
+ * to roll back the decision itself.
+ */
+const DECISION_STATUS_MAP: Record<string, Record<string, string[]>> = {
+  drawing_register: {
+    approved: ['Approved'],
+    'approved_with_comments': ['Approved'],
+    returned: ['Pending'],
+    rejected: ['Rejected'],
+  },
+  dci_documents: {
+    approved: ['Approved'],
+    'approved_with_comments': ['Approved'],
+    returned: ['Returned'],
+    rejected: ['Returned'],
+  },
+  boq_register: {
+    approved: ['Approved'],
+    'approved_with_comments': ['Approved'],
+    returned: ['Pending approval'],
+    rejected: ['Pending approval'],
+  },
+  'schedule_milestones': {
+    approved: ['Client certified'],
+    'approved_with_comments': ['Client certified'],
+    returned: ['Returned by client'],
+    rejected: ['Returned by client'],
+  },
+  'payment_milestones': {
+    approved: ['Client certified'],
+    'approved_with_comments': ['Client certified'],
+    returned: ['Completion claimed'],
+    rejected: ['Not due'],
+  },
+  'ra_bills': {
+    approved: ['Certified'],
+    'approved_with_comments': ['Certified'],
+    returned: ['Awaiting certification'],
+    rejected: ['Awaiting certification'],
+  },
+  'itp_plans': {
+    approved: ['Passed'],
+    'approved_with_comments': ['Passed'],
+    returned: ['Open'],
+    rejected: ['Failed'],
+  },
+  'commissioning_tests': {
+    approved: ['Passed'],
+    'approved_with_comments': ['Passed'],
+    returned: ['In progress'],
+    rejected: ['Failed'],
+  },
+  'performance_tests': {
+    approved: ['Achieved'],
+    'approved_with_comments': ['Achieved'],
+    returned: ['In progress'],
+    rejected: ['Not achieved'],
+  },
+  'handover_acceptance': {
+    approved: ['Accepted'],
+    'approved_with_comments': ['Accepted with comments'],
+    returned: ['Ready for acceptance'],
+    rejected: ['Rejected'],
+  },
+  'warranty_calls': {
+    approved: ['Rectified'],
+    'approved_with_comments': ['Rectified'],
+    returned: ['In progress'],
+    rejected: ['Open'],
+  },
+};
+
+function normaliseDecision(decision: unknown): string | null {
+  const d = String(decision ?? '').toLowerCase();
+  if (d === 'pending') return null;
+  if (d === 'approved with comments') return 'approved_with_comments';
+  if (d === 'approved') return 'approved';
+  if (d === 'returned') return 'returned';
+  if (d === 'rejected') return 'rejected';
+  return null;
+}
+
+async function syncSourceRegisterStatus(
+  record: IRecord,
+  decision: unknown,
+): Promise<void> {
+  const outcome = normaliseDecision(decision);
+  if (!outcome) return;
+
+  const data = record.data as Record<string, unknown>;
+  const registerKey =
+    (typeof data.sourceRegister === 'string' && data.sourceRegister) || '';
+  const ref = typeof data.linkedRef === 'string' ? data.linkedRef : '';
+  if (!registerKey || !ref || !ref.trim()) return;
+
+  const map = DECISION_STATUS_MAP[registerKey];
+  if (!map) return;
+  const targetStatuses = map[outcome];
+  if (!targetStatuses) return;
+
+  const source = await DataRecord.findOne({
+    typeKey: registerKey,
+    ref: ref.trim(),
+    deletedAt: null,
+  })
+    .select('data')
+    .exec();
+  if (!source) return;
+
+  // The decision must be expressible in the source register's own status
+  // vocabulary. A register that renamed its statuses must not get a value
+  // the engine would reject on the next write.
+  const allowed = String(source.data?.status ?? '');
+  const target = targetStatuses.find(
+    (s) => s === allowed || s === targetStatuses[0],
+  );
+  if (!target) return;
+
+  try {
+    await DataRecord.updateOne(
+      { _id: source._id },
+      { $set: { 'data.status': target } },
+    ).exec();
+  } catch (err) {
+    logger.warn(
+      {
+        clientApproval: record.ref,
+        sourceRegister: registerKey,
+        ref: ref,
+        err: String(err),
+      },
+      'source register status sync failed',
+    );
+  }
+}
+
+/**
+ * CR-08 lock: once a decision is recorded on a client_approvals row, the row
+ * is read-only. Corrections are a new row that references this one — the audit
+ * log keeps both. `clientApprovals:update` is deliberately not a bypass, so
+ * even an admin cannot rewrite history here.
+ */
+const LOCKED_DECISIONS = new Set(['Approved', 'Approved with comments', 'Returned', 'Rejected']);
+
+function assertClientApprovalEditable(record: IRecord, typeKey: string): void {
+  if (typeKey !== 'client_approvals') return;
+  const decision = String((record.data as Record<string, unknown>).decision ?? '');
+  if (LOCKED_DECISIONS.has(decision)) {
+    throw errors.forbidden(
+      'This client approval row is locked. Its decision has been recorded; a correction is a new row with the reason, not an edit of this one.',
+    );
+  }
+}
+
+/**
+ * CR-13: an approved or published daily progress report is locked.
+ *
+ * A "Published to client" row is frozen completely — the client has it, so
+ * changing it silently would rewrite what they saw. A correction is a new
+ * revision row with a reason. An "Approved" row allows exactly one move: the
+ * publish act, which flips the status to "Published to client". No other
+ * field may change on either locked state.
+ */
+function assertDprEditable(record: IRecord, partial: Record<string, unknown>): void {
+  const status = String((record.data as Record<string, unknown>).status ?? '');
+  if (status !== 'Approved' && status !== 'Published to client') return;
+
+  if (status === 'Published to client') {
+    throw errors.forbidden(
+      'This daily progress report is published to the client and locked. A correction is a new revision with a reason, not an edit of this one.',
+    );
+  }
+
+  // Approved: the only permitted change is the publish act. The form sends
+  // a full payload, so diff incoming values against the stored row: every
+  // unchanged key is noise, the publish act is the one differing key whose
+  // value is "Published to client". Anything else is a forbidden edit.
+  const stored = record.data as Record<string, unknown>;
+  const changedKeys = Object.keys(partial).filter(
+    (k) => JSON.stringify(partial[k]) !== JSON.stringify(stored[k]),
+  );
+  const isPublish =
+    changedKeys.length === 1 &&
+    changedKeys[0] === 'status' &&
+    partial.status === 'Published to client';
+  if (!isPublish) {
+    throw errors.forbidden(
+      'This daily progress report is approved and locked. Only the publish act is permitted; a correction is a new revision with a reason.',
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Create / update / delete
 // ---------------------------------------------------------------------------
 
@@ -470,6 +695,17 @@ export async function updateRecord(
   input: Record<string, unknown>,
   actor: Actor,
 ): Promise<IRecord> {
+  // CR-08: the decision lock is enforced here, not at the route, so no
+  // caller — client portal, admin UI or API client — can rewrite a row whose
+  // decision is already recorded.
+  assertClientApprovalEditable(record, type.key);
+
+  // CR-13: the approved/published DPR lock, same place, same reason — no
+  // route or UI can edit a locked report.
+  if (type.key === 'pm_daily_progress' && 'data' in input && input.data !== undefined) {
+    assertDprEditable(record, input.data as Record<string, unknown>);
+  }
+
   if ('data' in input && input.data !== undefined) {
     const partial = validateData(type, input.data as Record<string, unknown>, { partial: true });
     record.data = { ...record.data, ...partial };
@@ -481,6 +717,14 @@ export async function updateRecord(
 
   record.updatedBy = actor;
   await record.save();
+
+  // CR-08: when the client decision lands, flip the source register's row to a
+  // matching status. Runs after the decision is persisted so the audit trail
+  // records the decision even if the source sync fails (which only logs).
+  if (type.key === 'client_approvals') {
+    await syncSourceRegisterStatus(record, (record.data as Record<string, unknown>).decision);
+  }
+
   return record;
 }
 

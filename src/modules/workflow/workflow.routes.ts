@@ -165,7 +165,23 @@ workflowRouter.post(
     const body = req.body as {
       action?: 'approve' | 'reject' | 'return';
       remark?: string;
+      /** CR-02: evidence attachment (signed copy, marked-up drawing) filed with the decision. */
+      evidence?: { url?: unknown; name?: unknown } | null;
     };
+
+    const evidence =
+      body.evidence &&
+      typeof body.evidence === 'object' &&
+      typeof body.evidence.url === 'string' &&
+      typeof body.evidence.name === 'string'
+        ? { url: body.evidence.url, name: body.evidence.name }
+        : null;
+
+    // CR-02: record where the decision was made from. X-Forwarded-For carries
+    // the client address through the Vercel/Render proxies; req.ip is the
+    // fallback when no proxy header is present.
+    const forwarded = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim();
+    const clientIp = forwarded || req.socket.remoteAddress || '';
 
     if (!body.action) {
       res.status(422).json({
@@ -200,6 +216,8 @@ workflowRouter.post(
       teamMember: skipTeamGate ? true : await isTeamMemberForInstance(id, user.id, user.role),
       action: body.action,
       remark: body.remark ?? '',
+      evidence,
+      ip: clientIp,
     });
 
     res.json({ ok: true, data: result });

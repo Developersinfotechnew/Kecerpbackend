@@ -6,6 +6,8 @@ import { requirePerm, scopeProjects } from '../admin/authz.middleware.js';
 import { DataRecord } from './record.model.js';
 import { computeCpm } from './wbs-cpm.service.js';
 import { computeVendorScores } from './vendor-score.service.js';
+import { computeDprPrefill } from './dpr-prefill.service.js';
+import { computeProcurementMis } from './procurement-mis.service.js';
 import {
   createRecordController,
   createTypeController,
@@ -117,6 +119,53 @@ recordRouter.get(
 
     const result = await computeVendorScores(projectIds);
     res.json({ ok: true, data: result });
+  }),
+);
+
+/**
+ * CR-11: prefill the PM daily progress report from the day's site data.
+ * A screen reads this to open the DPR form with the day's DSR numbers,
+ * planned progress and pending client inputs already filled. Gated on
+ * project:view. The result is a suggestion the PM confirms, not a write.
+ */
+recordRouter.get(
+  '/dpr-prefill',
+  requirePerm('project:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const projectId = String(req.query.projectId ?? '');
+    const date = String(req.query.date ?? '').slice(0, 10);
+    if (!projectId || !date) {
+      res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'projectId and date are required' } });
+      return;
+    }
+
+    const prefill = await computeDprPrefill({ projectId, date });
+    res.json({ ok: true, data: prefill });
+  }),
+);
+
+/**
+ * CR-26: the procurement department dashboard, cross project. Aggregates the
+ * existing registers (PR stage, RFQ offers, PO approvals and delivery,
+ * BOQ budget) into one view. Read-only; gated on procurement:view.
+ */
+recordRouter.get(
+  '/procurement-mis',
+  requirePerm('procurement:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const scope = scopeProjects(user);
+    const projectIds = scope.all ? null : scope.ids;
+    const data = await computeProcurementMis({
+      projectIds,
+      scopeLabel: scope.all ? 'All projects' : 'In-scope projects',
+    });
+    res.json({ ok: true, data });
   }),
 );
 

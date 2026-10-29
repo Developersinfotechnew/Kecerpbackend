@@ -72,7 +72,11 @@ export async function createRoleController(req: Request, res: Response): Promise
   if (!label) throw errors.validation('label is required');
 
   const clash = await Role.findOne({ name }).exec();
-  if (clash) throw errors.validation(`A role named ${name} already exists`);
+  if (clash) {
+    throw errors.validation(
+      `A role named "${name}" already exists (label "${clash.label}"). It is seeded or was created earlier — scroll the Roles table to find it, or pick a different name.`,
+    );
+  }
 
   const role = await Role.create({
     name,

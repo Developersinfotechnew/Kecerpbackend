@@ -47,10 +47,128 @@ function f(
     ...(rest.max   !== undefined ? { max: rest.max }   : {}),
     ...(rest.maxLen !== undefined ? { maxLen: rest.maxLen } : {}),
     ...(rest.pattern !== undefined ? { pattern: rest.pattern } : {}),
+    // CR-11: table fields declare their row keys.
+    ...(rest.tableColumns !== undefined ? { tableColumns: rest.tableColumns } : {}),
   };
 }
 
 export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
+  {
+    // CR-08: the single record of what the client approved, when, by whom and
+    // with which evidence. A row is created automatically when a chain step
+    // addressed to a client role is opened, and manually when the client
+    // approves offline (letter, email, meeting). The decision fields below
+    // are write-once: after a decision is recorded the engine refuses to
+    // amend them, so a correction is a new row with a reason and the audit
+    // log keeps both.
+    key: 'client_approvals',
+    label: 'Client approvals log',
+    description:
+      'Every item sent to the client and the client decision on it. One row per item; the decision fields are locked after the client decides. Filters: project, item type, status, overdue.',
+    permissionModule: 'clientapproval',
+    suite: 'shared',
+    icon: 'check-circle',
+    refPrefix: 'CAL',
+    titleField: 'itemType',
+    fields: [
+      f('instanceId', 'Approval ref', 'text', {
+        // CR-08: the ApprovalInstance id this row was opened for. Hidden from
+        // the register UI; the workflow engine writes it so a chain step maps
+        // 1:1 to its log row.
+        listColumn: false, sortOrder: 5,
+      }),
+      f('project', 'Project', 'ref', { refType: 'project', required: true, listColumn: true, sortOrder: 10 }),
+      f('client', 'Client', 'ref', { refType: 'client', listColumn: true, sortOrder: 20 }),
+      f('serviceLine', 'Service line', 'select', {
+        options: ['EPC', 'PMC', 'EPTP', 'O&M'],
+        required: true,
+        defaultValue: 'EPC',
+        listColumn: true,
+        sortOrder: 30,
+      }),
+      f('itemType', 'Item type', 'select', {
+        options: [
+          'Drawing', 'Document', 'BOQ', 'Variation', 'Milestone', 'RA bill',
+          'ITP hold point', 'Commissioning test', 'Performance test', 'Handover',
+          'Daily progress', 'Other',
+        ],
+        required: true,
+        listColumn: true,
+        sortOrder: 40,
+      }),
+      f('linkedRef', 'Linked record', 'text', {
+        required: true,
+        listColumn: true,
+        sortOrder: 50,
+      }),
+      f('sourceRegister', 'Source register', 'select', {
+        // Which register the linked record lives in. The decision sync (CR-08)
+        // reads this to flip the source row's status when the client decides.
+        // Empty = the item type's default mapping.
+        options: [
+          'drawing_register', 'dci_documents', 'boq_register',
+          'schedule_milestones', 'payment_milestones', 'ra_bills',
+          'itp_plans', 'commissioning_tests', 'performance_tests',
+          'handover_acceptance', 'warranty_calls',
+        ],
+        listColumn: false,
+        sortOrder: 55,
+      }),
+      f('revision', 'Revision', 'text', { listColumn: true, sortOrder: 60 }),
+      f('description', 'Description', 'text', { required: true, sortOrder: 70 }),
+      f('value', 'Value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 80 }),
+      f('submittedBy', 'Submitted by', 'text', { required: true, listColumn: true, sortOrder: 90 }),
+      f('submittedOn', 'Submitted on', 'date', { required: true, listColumn: true, sortOrder: 100 }),
+      f('dueBack', 'Due back', 'date', { listColumn: true, sortOrder: 110 }),
+      f('clientApprover', 'Client approver', 'text', { listColumn: true, sortOrder: 120 }),
+      f('decision', 'Decision', 'select', {
+        options: ['Pending', 'Approved', 'Approved with comments', 'Returned', 'Rejected'],
+        required: true,
+        defaultValue: 'Pending',
+        align: 'right',
+        listColumn: true,
+        sortOrder: 130,
+      }),
+      f('reviewCode', 'Review code', 'select', {
+        // CR-05: the drawing document review codes. N covers documents that
+        // carry no A-D code.
+        options: ['A', 'B', 'C', 'D', 'N'],
+        listColumn: true,
+        sortOrder: 140,
+      }),
+      f('decisionOn', 'Decision on', 'date', { listColumn: true, sortOrder: 150 }),
+      f('mode', 'Mode', 'select', {
+        options: ['Portal', 'Email', 'Letter', 'Meeting (MoM)', 'Site sign-off'],
+        defaultValue: 'Portal',
+        listColumn: false,
+        sortOrder: 160,
+      }),
+      f('remarks', 'Client remarks', 'textarea', {
+        // Mandatory whenever the decision is anything other than a plain
+        // approval; enforced in the UI, not the engine.
+        listColumn: false,
+        sortOrder: 170,
+      }),
+      f('evidence', 'Evidence', 'file', {
+        listColumn: false,
+        sortOrder: 180,
+      }),
+      // CR-02: the device IP a decision was made from. Stored on the audit
+      // row so the decision trail carries where it happened, not just who.
+      f('ip', 'Decision IP', 'text', {
+        listColumn: false,
+        sortOrder: 185,
+      }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'Closed', 'Overdue'],
+        required: true,
+        defaultValue: 'Open',
+        align: 'right',
+        listColumn: true,
+        sortOrder: 190,
+      }),
+    ],
+  },
   {
     key: 'payment_milestones',
     label: 'Payment milestones',
@@ -76,7 +194,10 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
       f('receivedDate', 'Received date', 'date', { sortOrder: 90 }),
       f('evidence', 'Evidence', 'file', { sortOrder: 100 }),
       f('status', 'Status', 'status', {
-        options: ['Not due', 'Due', 'Invoiced', 'Paid', 'Delayed'],
+        // CR-06: the two new states sit between "Due" and "Invoiced" — the
+        // moment the client certifies completion, the milestone is Due and
+        // commercial can raise the invoice against it.
+        options: ['Not due', 'Due', 'Completion claimed', 'Client certified', 'Invoiced', 'Paid', 'Delayed'],
         defaultValue: 'Not due',
         listColumn: true,
         sortOrder: 110,
@@ -350,6 +471,14 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         listColumn: true,
         sortOrder: 20,
       }),
+      // CR-29: the service line that bought this item. EPC/Turnkey rows are KEC POs; PMC rows are the client's POs recorded for monitoring; EPTP and O&M drive their own lighter procurement modes.
+f('serviceLine', 'Service line', 'select', {
+        options: ['EPC', 'PMC', 'EPTP', 'O&M'],
+        required: true,
+        defaultValue: 'EPC',
+        listColumn: true,
+        sortOrder: 11,
+      }),
       f('value', 'PO value (₹L)', 'currency', {
         align: 'right',
         listColumn: true,
@@ -440,15 +569,32 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
     titleField: 'poRef',
     fields: [
       f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      // CR-29/31: the service line + the logistics tail. Once dispatch
+      // clearance (MDDC) is issued the row carries the transporter, the
+      // movement document and expected/actual arrival; the GRN it feeds is
+      // linked by ref so the expediting log and the goods receipt stay one
+      // record of the delivery.
+      f('serviceLine', 'Service line', 'select', {
+        options: ['EPC', 'PMC', 'EPTP', 'O&M'],
+        required: true,
+        defaultValue: 'EPC',
+        listColumn: true,
+        sortOrder: 11,
+      }),
       f('item', 'Item', 'text', { required: true, listColumn: true, sortOrder: 20 }),
       f('vendor', 'Vendor', 'text', { listColumn: true, sortOrder: 30 }),
+      f('transporter', 'Transporter', 'text', { listColumn: false, sortOrder: 41 }),
+      f('lrNo', 'LR / e-way bill no', 'text', { listColumn: false, sortOrder: 42 }),
       f('promisedDate', 'Promised delivery', 'date', { listColumn: true, sortOrder: 40 }),
       f('expectedDate', 'Expected delivery', 'date', { listColumn: true, sortOrder: 50 }),
+      f('dispatchDate', 'Dispatch date', 'date', { listColumn: true, sortOrder: 51 }),
+      f('actualArrival', 'Actual arrival', 'date', { listColumn: true, sortOrder: 52 }),
+      f('grnRef', 'Linked GRN', 'text', { listColumn: true, sortOrder: 53 }),
       f('delayDays', 'Delay (days)', 'number', { align: 'right', listColumn: true, sortOrder: 60 }),
       f('action', 'Expediting action', 'text', { listColumn: false, sortOrder: 70 }),
       f('escalated', 'Escalated', 'boolean', { listColumn: false, sortOrder: 80 }),
       f('status', 'Status', 'status', {
-        options: ['On track', 'Delayed', 'Escalated', 'Delivered', 'Closed'],
+        options: ['On track', 'Dispatched', 'Delayed', 'Escalated', 'Delivered', 'Closed'],
         required: true, defaultValue: 'On track', align: 'right', listColumn: true, sortOrder: 90,
       }),
     ],
@@ -604,7 +750,7 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
       f('receivedOn', 'Received on', 'date', { required: true, listColumn: true, sortOrder: 30 }),
       f('reference', 'Payment reference', 'text', { listColumn: true, sortOrder: 40 }),
       f('method', 'Method', 'select', {
-        options: ['NEFT', 'RTGS', 'Cheque', 'Cash', 'ESOP', 'Other'],
+        options: ['NEFT', 'RTGS', 'Cheque', 'Cash', 'Other'],
         defaultValue: 'NEFT',
         listColumn: false,
         sortOrder: 50,
@@ -693,6 +839,112 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
       f('status', 'Status', 'status', {
         options: ['Draft', 'Submitted', 'Verified', 'Query raised', 'Reversed'],
         required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 100,
+      }),
+    ],
+  },
+  {
+    // CR-11: the PM-level daily progress report. One entry per project, per
+    // service line, per day. The editable half is typed by the PM; the
+    // derived half (planned progress, material received/consumed, pending
+    // client inputs) is suggested by the prefill endpoint and confirmed in
+    // the form. CR-12: visibleToClient decides what reaches the portal;
+    // internal items never do.
+    key: 'pm_daily_progress',
+    label: 'PM daily progress report',
+    description:
+      'Project Manager daily progress: physical progress, activities done, plan for tomorrow, manpower, safety and quality, site photos. Pre-filled from the day\'s DSRs.',
+    permissionModule: 'project',
+    suite: 'shared',
+    icon: 'calendar',
+    refPrefix: 'DPR',
+    titleField: 'date',
+    fields: [
+      f('date', 'Date', 'date', { required: true, listColumn: true, sortOrder: 10 }),
+      f('serviceLine', 'Service line', 'select', {
+        options: ['EPC', 'PMC', 'EPTP', 'O&M'],
+        required: true,
+        defaultValue: 'EPC',
+        listColumn: true,
+        sortOrder: 20,
+      }),
+      f('weather', 'Weather / site condition', 'select', {
+        options: ['Normal', 'Rain', 'Extreme heat', 'Other'],
+        defaultValue: 'Normal',
+        listColumn: false,
+        sortOrder: 30,
+      }),
+      f('physicalProgress', 'Overall physical progress %', 'percent', {
+        required: true,
+        align: 'right',
+        listColumn: true,
+        sortOrder: 40,
+      }),
+      f('plannedProgress', 'Planned progress % (as of today)', 'percent', {
+        align: 'right',
+        listColumn: true,
+        sortOrder: 45,
+      }),
+      f('activitiesDone', 'Activities done today', 'table', {
+        tableColumns: ['wbsCode', 'activity', 'qtyDone', 'unit', 'cumulativeQty', 'percentComplete'],
+        listColumn: false,
+        sortOrder: 50,
+      }),
+      f('planTomorrow', 'Plan for tomorrow', 'textarea', {
+        required: true,
+        listColumn: false,
+        sortOrder: 60,
+      }),
+      f('manpower', 'Manpower deployed', 'number', {
+        align: 'right', min: 0,
+        listColumn: true,
+        sortOrder: 70,
+      }),
+      f('machinery', 'Machinery deployed', 'text', {
+        listColumn: false,
+        sortOrder: 80,
+      }),
+      f('materialReceived', 'Material received', 'text', {
+        listColumn: false,
+        sortOrder: 90,
+      }),
+      f('materialConsumed', 'Material consumed', 'text', {
+        listColumn: false,
+        sortOrder: 95,
+      }),
+      f('hindrances', 'Hindrances / delays', 'table', {
+        tableColumns: ['issue', 'hoursLost', 'responsibility', 'action'],
+        listColumn: false,
+        sortOrder: 100,
+      }),
+      f('clientInputsPending', 'Client inputs pending', 'number', {
+        align: 'right', min: 0,
+        listColumn: true,
+        sortOrder: 110,
+      }),
+      f('safety', 'Safety', 'text', {
+        listColumn: false,
+        sortOrder: 120,
+      }),
+      f('quality', 'Quality', 'text', {
+        listColumn: false,
+        sortOrder: 130,
+      }),
+      f('sitePhotos', 'Site photos', 'file', {
+        listColumn: false,
+        sortOrder: 140,
+      }),
+      f('visibleToClient', 'Visible to client', 'boolean', {
+        defaultValue: 'true',
+        listColumn: true,
+        sortOrder: 150,
+      }),
+      f('status', 'Status', 'status', {
+        options: ['Draft', 'Submitted', 'Approved', 'Published to client', 'Returned'],
+        required: true,
+        defaultValue: 'Draft',
+        align: 'right',
+        listColumn: true,
+        sortOrder: 160,
       }),
     ],
   },
@@ -833,6 +1085,14 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
     titleField: 'item',
     fields: [
       f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      // CR-29: service line the receipt belongs to.
+      f('serviceLine', 'Service line', 'select', {
+        options: ['EPC', 'PMC', 'EPTP', 'O&M'],
+        required: true,
+        defaultValue: 'EPC',
+        listColumn: false,
+        sortOrder: 11,
+      }),
       f('item', 'Item', 'text', { required: true, listColumn: true, sortOrder: 20 }),
       f('quantity', 'Qty', 'number', { align: 'right', listColumn: true, sortOrder: 30 }),
       f('receivedOn', 'Date', 'date', { listColumn: true, sortOrder: 40 }),
@@ -1057,8 +1317,21 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
       f('plannedDate', 'Planned', 'date', { required: true, listColumn: true, sortOrder: 30 }),
       f('forecastDate', 'Forecast', 'date', { listColumn: true, sortOrder: 40 }),
       f('progress', 'Progress', 'percent', { defaultValue: '0', align: 'right', listColumn: true, sortOrder: 50 }),
+      // CR-06: the certification flow. PM claims completion with evidence;
+      // the certifying milestone can point at the payment milestone that goes
+      // "Due" on certification so commercial can raise the invoice.
+      f('linkedPayment', 'Linked payment milestone', 'text', {
+        listColumn: false,
+        sortOrder: 65,
+      }),
+      f('evidence', 'Completion evidence', 'file', {
+        // Photos, test report, DSR reference. Required by the flow, not the
+        // field engine.
+        listColumn: false,
+        sortOrder: 70,
+      }),
       f('status', 'Status', 'status', {
-        options: ['Not started', 'In progress', 'At risk', 'Slipped', 'Completed'],
+        options: ['Not started', 'In progress', 'At risk', 'Slipped', 'Completed', 'Completion claimed', 'Client certified', 'Returned by client'],
         required: true, defaultValue: 'Not started', align: 'right', listColumn: true, sortOrder: 60,
       }),
     ],
@@ -1614,6 +1887,201 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 60,
       }),
       f('note', 'Note', 'text', { listColumn: false, sortOrder: 70 }),
+    ],
+  },
+
+  {
+    // CR-22/23: the onboarding record that decides which services a client
+    // has taken. Commercial raises it; Sr VP Commercial / CEO approve; on
+    // approval the project is auto-created from these fields and the chain
+    // activates it as usual. Service selection is per-line Opted / Not
+    // applicable, at least one Opted.
+    key: 'onboarding',
+    label: 'Client onboarding',
+    description:
+      'Onboarding record: client, plant capacity, feedstock, site, service selection. Approving it auto-creates the project and switches the selected lines on.',
+    permissionModule: 'project',
+    suite: 'backoffice',
+    icon: 'door',
+    refPrefix: 'ONB',
+    titleField: 'projectName',
+    fields: [
+      f('client', 'Client', 'ref', { refType: 'client', required: true, listColumn: true, sortOrder: 10 }),
+      f('projectName', 'Project name', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('projectCode', 'Project code', 'text', { required: true, listColumn: true, sortOrder: 30 }),
+      f('plantCapacity', 'Plant capacity (TPD)', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 40 }),
+      f('feedstock', 'Feedstock', 'text', { listColumn: true, sortOrder: 50 }),
+      f('site', 'Site', 'text', { listColumn: true, sortOrder: 60 }),
+      f('contractValue', 'Contract value (₹L)', 'currency', { align: 'right', min: 0, listColumn: true, sortOrder: 70 }),
+      f('services', 'Service selection', 'text', {
+        // CR-23: one line per service, each "Opted" or "Not applicable",
+        // e.g. "PMC: Not applicable, EPC: Opted, EPTP: Opted, Turnkey:
+        // Not applicable, O&M: Opted". Turnkey is a composite: selecting it
+        // auto-ticks EPTP + PMC. At least one line must be Opted. The
+        // auto-create parser maps Opted lines to the enabledStages the
+        // project fans out into.
+        required: true,
+        listColumn: false,
+        sortOrder: 80,
+      }),
+      f('onboardingPayment', 'Onboarding payment received', 'boolean', {
+        listColumn: true,
+        sortOrder: 90,
+      }),
+      f('remarks', 'Remarks', 'textarea', { listColumn: false, sortOrder: 100 }),
+      f('status', 'Status', 'status', {
+        options: ['Raised', 'Under approval', 'Approved', 'Rejected'],
+        required: true,
+        defaultValue: 'Raised',
+        align: 'right',
+        listColumn: true,
+        sortOrder: 110,
+      }),
+    ],
+  },
+
+  {
+    // CR-30: the four procurement flows the matrix is missing. Each flow is
+    // its own register row, so the approval engine opens a chain on create
+    // and the status syncs back on decision. One row = one request.
+    key: 'po_amendments',
+    label: 'PO amendment',
+    description:
+      'Change to a placed PO: value, date or scope. Procurement raises, Commercial/Finance checks, the original PO approver re-sanctions.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'file-edit',
+    refPrefix: 'POA',
+    titleField: 'poRef',
+    fields: [
+      f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('amendment', 'Amendment', 'textarea', { required: true, listColumn: false, sortOrder: 20 }),
+      f('valueChange', 'Value change (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 30 }),
+      f('originalApprover', 'Original PO approver', 'text', { required: true, listColumn: true, sortOrder: 40 }),
+      f('status', 'Status', 'status', {
+        options: ['Raised', 'Under approval', 'Approved', 'Rejected'],
+        required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 50,
+      }),
+    ],
+  },
+
+  {
+    key: 'vendor_payments',
+    label: 'Vendor payment release',
+    description:
+      'Release of a vendor payment: GRN/work verified, Commercial/Finance clears, PMC PMD or CEO sanctions by amount band.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'coins',
+    refPrefix: 'VPR',
+    titleField: 'poRef',
+    fields: [
+      f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 11 }),
+      f('amount', 'Amount (₹L)', 'currency', { required: true, align: 'right', listColumn: true, sortOrder: 20 }),
+      f('basis', 'Release basis', 'select', {
+        options: ['GRN verified', 'Work verified', 'Advance'],
+        required: true, defaultValue: 'GRN verified', listColumn: true, sortOrder: 30,
+      }),
+      f('grnRef', 'Linked GRN', 'text', { listColumn: true, sortOrder: 40 }),
+      f('status', 'Status', 'status', {
+        options: ['Raised', 'Under approval', 'Approved', 'Rejected', 'Paid'],
+        required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 50,
+      }),
+    ],
+  },
+
+  {
+    key: 'advance_payments',
+    label: 'Advance payment to vendor',
+    description:
+      'Advance before work or delivery. Procurement verifies, Commercial/Finance checks the bank guarantee, CEO sanctions. The guarantee is the risk control.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'coins',
+    refPrefix: 'VAP',
+    titleField: 'poRef',
+    fields: [
+      f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 11 }),
+      f('amount', 'Amount (₹L)', 'currency', { required: true, align: 'right', listColumn: true, sortOrder: 20 }),
+      f('bankGuarantee', 'Bank guarantee checked', 'select', {
+        options: ['Yes', 'No'],
+        required: true, defaultValue: 'No', listColumn: true, sortOrder: 30,
+      }),
+      f('status', 'Status', 'status', {
+        options: ['Raised', 'Under approval', 'Approved', 'Rejected'],
+        required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 40,
+      }),
+    ],
+  },
+
+  {
+    key: 'dispatch_clearances',
+    label: 'Pre-dispatch inspection',
+    description:
+      'Goods leave the vendor only after QA/QC inspection at the vendor works, PM approval and dispatch clearance (MDDC). Feeds the expediting logistics tail.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'truck',
+    refPrefix: 'MDDC',
+    titleField: 'poRef',
+    fields: [
+      f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 11 }),
+      f('inspection', 'Inspection outcome', 'select', {
+        options: ['Cleared', 'Cleared with NCR', 'Held'],
+        required: true, defaultValue: 'Cleared', listColumn: true, sortOrder: 20,
+      }),
+      f('transporter', 'Transporter', 'text', { listColumn: true, sortOrder: 30 }),
+      f('mddcNo', 'Dispatch clearance no', 'text', { listColumn: true, sortOrder: 40 }),
+      f('status', 'Status', 'status', {
+        options: ['Raised', 'Inspected', 'Approved', 'Dispatched', 'Closed'],
+        required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 50,
+      }),
+    ],
+  },
+
+  {
+    // CR-25: a post-onboarding change to a project's service lines.
+    // Commercial raises it (change + reason), the chain ends at CEO with a
+    // client addendum document attached. Approving it rewrites the project's
+    // enabledStages and re-fans the modules out. Additive and drop both
+    // allowed; historical register data is never deleted by the apply step.
+    key: 'scope_change',
+    label: 'Scope change',
+    description:
+      'Change of service lines after onboarding: new selection + reason, client addendum attached, CEO approval. Approval switches the project on/off per service.',
+    permissionModule: 'project',
+    suite: 'backoffice',
+    icon: 'git-branch',
+    refPrefix: 'SCO',
+    titleField: 'project',
+    fields: [
+      f('project', 'Project', 'ref', { refType: 'project', required: true, listColumn: true, sortOrder: 10 }),
+      f('newServices', 'New service selection', 'text', {
+        // Same 5-row vocabulary as onboarding: PMC / EPC / EPTP / Turnkey /
+        // O&M, each Opted or Not applicable. This is the target state, not
+        // a diff.
+        required: true,
+        listColumn: false,
+        sortOrder: 20,
+      }),
+      f('reason', 'Reason', 'textarea', { required: true, listColumn: false, sortOrder: 30 }),
+      f('clientAddendum', 'Client addendum', 'file', {
+        required: true,
+        listColumn: false,
+        sortOrder: 40,
+      }),
+      f('effectiveFrom', 'Effective from', 'date', { listColumn: true, sortOrder: 50 }),
+      f('status', 'Status', 'status', {
+        options: ['Raised', 'Under approval', 'Approved', 'Rejected'],
+        required: true,
+        defaultValue: 'Raised',
+        align: 'right',
+        listColumn: true,
+        sortOrder: 60,
+      }),
     ],
   },
 

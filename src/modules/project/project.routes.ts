@@ -137,7 +137,21 @@ projectRouter.get(
 
     // A scoped user may hold a master id, a stage id, or both. A master id
     // grants its stages; a stage id grants that stage and reveals its master.
-    const scopedIds = scope.all === false ? scope.ids : null;
+    let scopedIds: string[] | null = scope.all === false ? scope.ids : null;
+
+    // Team membership is the second source of visibility. A client engineer or
+    // any member added on the Project teams screen works on that project, so it
+    // shows in their list even when their user.projectIds scope is empty.
+    // Platform roles already see everything, so only reach here when scoped.
+    if (scopedIds !== null) {
+      const teamRows = await ProjectTeam.find({ userId: user.id, deletedAt: null })
+        .select('projectId')
+        .exec();
+      const teamIds = teamRows.map((t) => String(t.projectId));
+      if (teamIds.length > 0) {
+        scopedIds = [...new Set([...scopedIds, ...teamIds])];
+      }
+    }
 
     const childParents = scopedIds
       ? (
@@ -293,6 +307,87 @@ projectRouter.post(
       : '';
 
     res.status(201).json({ ok: true, data: project, chainId });
+  }),
+);
+
+/**
+ * Edits the editable half of a project master.
+ *
+ * Only display and commercial master fields are open: name, location,
+ * technology, capacity, contract value, dates and health. The code is the
+ * external reference and stays immutable. Status, progress and the cost
+ * fields (committed/actual/billed/collected) are engine-written — they move
+ * with the registers, not with a form.
+ */
+projectRouter.patch(
+  '/:id',
+  requirePerm('project:update'),
+  asyncHandler(async (req, res) => {
+    const id = String(req.params.id ?? '');
+    const user = req.user;
+    if (!user) return;
+
+    const project = await Project.findOne({ _id: id, deletedAt: null }).exec();
+    if (!project) {
+      res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Project not found' } });
+      return;
+    }
+
+    const body = req.body as {
+      name?: string;
+      location?: string;
+      technology?: string;
+      capacityTpd?: number;
+      contractValue?: number;
+      startDate?: string | null;
+      endDate?: string | null;
+      health?: 'green' | 'amber' | 'red';
+      /** CR-04: per-project client approval switch. */
+      clientApprovalsEnabled?: boolean;
+    };
+
+    if (body.name !== undefined) {
+      const name = String(body.name).trim();
+      if (!name) {
+        res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'name cannot be empty' } });
+        return;
+      }
+      project.name = name;
+    }
+    if (body.location !== undefined) project.location = String(body.location).trim();
+    if (body.technology !== undefined) project.technology = String(body.technology).trim();
+    if (body.capacityTpd !== undefined) {
+      if (typeof body.capacityTpd !== 'number' || Number.isNaN(body.capacityTpd) || body.capacityTpd < 0) {
+        res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'capacityTpd must be a non-negative number' } });
+        return;
+      }
+      project.capacityTpd = body.capacityTpd;
+    }
+    if (body.contractValue !== undefined) {
+      if (typeof body.contractValue !== 'number' || Number.isNaN(body.contractValue) || body.contractValue < 0) {
+        res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'contractValue must be a non-negative number' } });
+        return;
+      }
+      project.contractValue = body.contractValue;
+    }
+    if (body.startDate !== undefined) {
+      project.startDate = body.startDate ? new Date(body.startDate) : null;
+    }
+    if (body.endDate !== undefined) {
+      project.endDate = body.endDate ? new Date(body.endDate) : null;
+    }
+    if (body.health !== undefined && (body.health === 'green' || body.health === 'amber' || body.health === 'red')) {
+      project.health = body.health;
+    }
+    if (body.clientApprovalsEnabled !== undefined) {
+      project.clientApprovalsEnabled = Boolean(body.clientApprovalsEnabled);
+    }
+
+    await project.save();
+
+    // Re-attach the stages so the response shape matches the list endpoint.
+    const children = await Project.find({ parentProjectId: project._id, deletedAt: null }).sort({ stage: 1 }).exec();
+    res.json({ ok: true, data: serializeProject(project, children) });
   }),
 );
 

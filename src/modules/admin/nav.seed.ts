@@ -39,6 +39,33 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 50,
   },
   {
+    // CR-22/23: the onboarding register. Commercial raises it; approving the
+    // chain auto-creates the project. Lives in the backoffice (General)
+    // suite beside the contracts group, since it is the project intake.
+    suite: 'backoffice',
+    group: 'Contracts',
+    path: '/registers/scope_change',
+    label: 'Scope change',
+    icon: 'git-branch',
+    description:
+      'Change of service lines after onboarding: new selection + reason + client addendum. CEO approval switches the project on/off per service.',
+    requiredPermission: 'project:view',
+    modules: ['project'],
+    sortOrder: 46,
+  },
+  {
+    suite: 'backoffice',
+    group: 'Contracts',
+    path: '/registers/onboarding',
+    label: 'Client onboarding',
+    icon: 'door',
+    description:
+      'Client, plant capacity, feedstock, site and service selection. Approval auto-creates the project and switches the selected lines on.',
+    requiredPermission: 'project:view',
+    modules: ['project'],
+    sortOrder: 45,
+  },
+  {
     suite: 'backoffice',
     group: 'Work',
     path: '/registers/tasks',
@@ -118,6 +145,22 @@ export const NAV_SEED: NavSeed[] = [
     requiredPermission: 'project:view',
     modules: ['project'],
     sortOrder: 36,
+  },
+  {
+    // CR-08: the Client Approvals Log, reachable from the shared Overview.
+    // Gated on clientapproval:view so client roles can read their own log and
+    // admins can see the whole thing; project scoping keeps each side to its
+    // own plants.
+    suite: 'shared',
+    group: 'Administration',
+    path: '/registers/client_approvals',
+    label: 'Client approvals log',
+    icon: 'check-circle',
+    description:
+      'Every item sent to the client and the decision on it: item, revision, client approver, decision, remarks, evidence. A row locks once the client decides.',
+    requiredPermission: 'clientapproval:view',
+    modules: ['clientapproval'],
+    sortOrder: 41,
   },
   {
     suite: 'shared',
@@ -265,6 +308,20 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 120,
   },
   {
+    // CR-11: the PM daily progress report. Shared suite so every role that
+    // owns a project sees it; the register itself gates on project:create.
+    suite: 'shared',
+    group: 'Reports',
+    path: '/registers/pm_daily_progress',
+    label: 'Daily progress report',
+    icon: 'calendar',
+    description:
+      'PM-level daily progress per project and service line: physical progress, activities, plan for tomorrow, manpower, safety and quality, site photos. Pre-filled from the day\'s DSRs.',
+    requiredPermission: 'project:view',
+    modules: ['project'],
+    sortOrder: 42,
+  },
+  {
     suite: 'epc',
     group: 'Commercial',
     path: '/epc/boq',
@@ -285,6 +342,19 @@ export const NAV_SEED: NavSeed[] = [
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
     sortOrder: 210,
+  },
+  {
+    // CR-26: the procurement department view, cross project. Own sidebar
+    // entry, not a register: it aggregates PR / RFQ / PO / approval data.
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/epc/procure-mis',
+    label: 'Procurement dashboard',
+    icon: 'gauge',
+    description: 'All projects: open PRs, RFQs, POs pending, delays, vendor position and saving vs BOQ.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 205,
   },
   {
     suite: 'epc',
@@ -318,6 +388,52 @@ export const NAV_SEED: NavSeed[] = [
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
     sortOrder: 213,
+  },
+  {
+    // CR-30: the four missing procurement flows, each its own register so the
+    // approval chain opens on create and the status syncs back on decision.
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/registers/po_amendments',
+    label: 'PO amendment',
+    icon: 'file-edit',
+    description: 'Amendment to a placed PO, re-sanctioned by the original approver.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 214,
+  },
+  {
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/registers/vendor_payments',
+    label: 'Vendor payment release',
+    icon: 'coins',
+    description: 'Release a vendor payment: GRN/work verified, commercial clears, PMD or CEO by band.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 215,
+  },
+  {
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/registers/advance_payments',
+    label: 'Advance payment to vendor',
+    icon: 'coins',
+    description: 'Advance before delivery; bank guarantee checked, CEO sanctions.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 216,
+  },
+  {
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/registers/dispatch_clearances',
+    label: 'Pre-dispatch inspection',
+    icon: 'truck',
+    description: 'QA/QC inspection at vendor works, PM approval, dispatch clearance (MDDC).',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 217,
   },
   {
     suite: 'epc',

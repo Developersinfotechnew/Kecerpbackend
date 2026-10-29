@@ -43,6 +43,11 @@ export const MODULES = [
   'dms',
   'workflow',
   'admin',
+  // CR-08: the Client Approvals Log. One module so the log's rows and its
+  // register permission gate independently of the workflow engine.
+  'clientapproval',
+  // CR-02: the two-way client portal surface.
+  'portal',
 ] as const;
 export type Module = (typeof MODULES)[number];
 
@@ -80,6 +85,8 @@ export const MODULE_SUITE: Record<
   dms: 'shared',
   workflow: 'shared',
   admin: 'shared',
+  clientapproval: 'shared',
+  portal: 'shared',
 };
 
 export const PERMISSIONS: string[] = MODULES.flatMap((module) =>

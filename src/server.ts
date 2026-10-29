@@ -5,6 +5,7 @@ import { env } from './config/env.js';
 import { connectMongo, disconnectMongo } from './core/db/index.js';
 import { logger } from './core/logger/index.js';
 import { syncCatalogues } from './seed-sync.js';
+import { checkDprEscalations } from './modules/records/dpr.service.js';
 
 /**
  * Process entry point.
@@ -26,6 +27,21 @@ async function main(): Promise<void> {
 
   server.listen(env.port, () => {
     logger.info({ port: env.port, env: env.nodeEnv }, 'api listening');
+  });
+
+  // CR-13: the DPR cut-off escalation is a scheduled job, not a route. One
+  // pass an hour, idempotent per project-day-tier, fires the in-app alerts
+  // (PM + PMC director past the cut-off, CEO added the next morning). It
+  // starts after the catalogue sync so the check runs against a live DB.
+  const dprEscalationTimer = setInterval(() => {
+    checkDprEscalations().catch((err: unknown) => {
+      logger.warn({ err: String(err) }, 'dpr escalation pass failed');
+    });
+  }, 3_600_000);
+  // Clear it when the server closes so a graceful shutdown does not fire one
+  // more pass against a disconnecting database.
+  server.on('close', () => {
+    clearInterval(dprEscalationTimer);
   });
 
   // Graceful shutdown. Finish in-flight requests, then close the pool.

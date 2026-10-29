@@ -66,6 +66,62 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     amountField: 'value',
     toRupees: 0,
   },
+  // Performance test: engineer records, client witnesses, PM accepts.
+  performance_tests: {
+    workflowKey: 'performance_test',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // CR-06: milestone completion & certification. PM claims, director confirms,
+  // client certifies. Neither register carries a rupee value, so the chain
+  // is role-driven at amount 0.
+  schedule_milestones: {
+    workflowKey: 'milestone_certification',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  payment_milestones: {
+    workflowKey: 'milestone_certification',
+    amountField: 'amount',
+    toRupees: 100_000,
+  },
+  // CR-22/23: onboarding approval. Commercial verifies, CEO approves. The
+  // chain has no rupee amount (role-driven); completing it auto-creates the
+  // project from the row's fields and service selection.
+  onboarding: {
+    workflowKey: 'onboarding_approval',
+    amountField: 'contractValue',
+    toRupees: 100_000,
+  },
+  // CR-25: scope change. No rupee amount (role-driven); the chain's final
+  // approval rewrites the project's enabledStages.
+  scope_change: {
+    workflowKey: 'scope_change_approval',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // CR-30: the four missing procurement flows. The vendor payment band is
+  // rupee-driven (PMD to 100L, CEO above); the rest are role-driven.
+  po_amendments: {
+    workflowKey: 'po_amendment',
+    amountField: 'valueChange',
+    toRupees: 100_000,
+  },
+  vendor_payments: {
+    workflowKey: 'vendor_payment_release',
+    amountField: 'amount',
+    toRupees: 100_000,
+  },
+  advance_payments: {
+    workflowKey: 'advance_payment',
+    amountField: 'amount',
+    toRupees: 100_000,
+  },
+  dispatch_clearances: {
+    workflowKey: 'dispatch_clearance',
+    amountField: 'value',
+    toRupees: 0,
+  },
 };
 
 /**
@@ -117,6 +173,20 @@ export async function startApprovalForRecord(
       requestedByEmail,
       priority: recordPriority(record),
     });
+    // CR-30: when a chain opens on one of the four procurement request
+    // registers, mark the row "Under approval" so the register shows it is
+    // parked with the chain. The original four keep their own pending word.
+    if (
+      result.id &&
+      (typeKey === 'po_amendments' ||
+        typeKey === 'vendor_payments' ||
+        typeKey === 'advance_payments' ||
+        typeKey === 'dispatch_clearances')
+    ) {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
+      await record.save();
+    }
+
     logger.info(
       { ref: record.ref, workflowKey: spec.workflowKey, status: result.status, totalSteps: result.totalSteps },
       'record approval chain started',

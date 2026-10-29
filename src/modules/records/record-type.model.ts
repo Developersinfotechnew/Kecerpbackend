@@ -26,6 +26,12 @@ export const FIELD_TYPES = [
   'ref',
   'boolean',
   'file',
+  /**
+   * CR-11: an inline table. The value is an array of plain objects; the
+   * `tableColumns` list on the field declares which keys each row carries.
+   * The DPR uses it for "activities done today" and "hindrances / delays".
+   */
+  'table',
 ] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 
@@ -65,6 +71,9 @@ export interface IRecordField {
 
   /** Maximum characters for text/textarea. undefined = no limit. */
   maxLen?: number;
+
+  /** CR-11: column keys for a table field. Ignored by every other type. */
+  tableColumns?: string[];
 
   /** Anchor JS regex pattern string for text fields. undefined = no pattern check. */
   pattern?: string;
@@ -129,6 +138,9 @@ const fieldSchema = new Schema<IRecordField>(
     max: { type: Number, default: undefined },
     maxLen: { type: Number, default: undefined },
     pattern: { type: String, default: undefined },
+
+    // CR-11: column names an inline table field expects on each row.
+    tableColumns: { type: [String], default: [] },
   },
   { _id: false },
 );

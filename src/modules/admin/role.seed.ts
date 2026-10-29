@@ -20,6 +20,46 @@ export interface RoleSeed {
 
 export const ROLES: RoleSeed[] = [
   {
+    // CR-01: client-facing approval step, technical sub-type. A client
+    // engineer reviews drawings, ITP points and daily progress for their own
+    // projects only. Project-scope comes from the project team; costs,
+    // margins and vendor data stay invisible — those modules are not granted
+    // here by design.
+    name: 'clientengineer',
+    label: 'Client Engineer',
+    description: 'Client technical reviewer: drawings, ITP witness, daily progress, milestones. Own projects only.',
+    projectScopeAll: false,
+    approvalLimit: 0,
+    permissions: [
+      'project:view',
+      'workflow:view', 'workflow:approve',
+      'engineering:view',
+      'quality:view',
+      'dms:view',
+      'clientapproval:view', 'clientapproval:create', 'clientapproval:update',
+      'portal:view',
+    ],
+  },
+  {
+    // CR-01: client-facing approval step, final-sanction sub-type. The
+    // client's management sign-off — the last step of the flows in CR-04.
+    // Slightly wider: reads the commercial position of their own bill so a
+    // certification or bill sign-off is informed, but still never other
+    // clients, never KEC internal approvals.
+    name: 'clientmgmt',
+    label: 'Client Management',
+    description: 'Client final sanction: milestone certification, handover acknowledgment, bill sign-off. Own projects only.',
+    projectScopeAll: false,
+    approvalLimit: 0,
+    permissions: [
+      'project:view',
+      'workflow:view', 'workflow:approve',
+      'billing:view',
+      'clientapproval:view', 'clientapproval:create', 'clientapproval:update',
+      'portal:view',
+    ],
+  },
+  {
     name: 'superadmin',
     label: 'Super Admin',
     description: 'Approves user logins and manages roles. User creation is the developer panel’s job.',

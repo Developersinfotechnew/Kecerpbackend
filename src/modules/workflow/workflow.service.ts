@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 
-import { ApprovalInstance } from './approval-instance.model.js';
+import { ApprovalInstance, IApprovalInstance } from './approval-instance.model.js';
 import { Workflow } from './workflow.model.js';
 import type { IWorkflowStep } from './workflow.model.js';
 import { errors } from '../../core/errors/index.js';
@@ -8,9 +8,19 @@ import { logger } from '../../core/logger/index.js';
 import { notify } from '../notifications/notification.service.js';
 import { User } from '../admin/user.model.js';
 import { ProjectTeam } from '../project/project-team.model.js';
+import { Project } from '../project/project.model.js';
 import { DataRecord } from '../records/record.model.js';
 import type { Priority } from './approval-instance.model.js';
 import { activateProject } from '../project/project-activation.service.js';
+import { CLIENT_ROLES, ensureClientLogRow, recordClientDecision } from './client-approval.service.js';
+import {
+  openDocumentTransmittal,
+  recordDocumentDecision,
+  markMilestoneClaimed,
+  certifyMilestonePayment,
+} from './document-flow.service.js';
+import { createProjectFromOnboarding, parseServiceSelection } from '../records/onboarding.service.js';
+import { applyServiceLines } from '../project/project.service.js';
 
 /**
  * The approval engine. One engine, every transaction type.
@@ -36,6 +46,32 @@ export interface StartInput {
 }
 
 /** Steps that apply to a given amount, in order. */
+/**
+ * CR-04: the client step is a project switch, not just a chain shape.
+ * When the project's clientApprovalsEnabled is off, steps addressed to a
+ * client role are lifted out of the sequence: the chain flows past them and
+ * KEC records the client's signed copy as evidence instead.
+ */
+export async function resolveSteps(
+  steps: IWorkflowStep[],
+  amount: number,
+  projectId: Types.ObjectId | string | null | undefined,
+): Promise<IWorkflowStep[]> {
+  const applicable = applicableSteps(steps, amount);
+  if (!projectId) return applicable;
+  try {
+    const project = await Project.findById(projectId).select('clientApprovalsEnabled').exec();
+    if (project && project.clientApprovalsEnabled === false) {
+      return applicable.filter((st) => !CLIENT_ROLES.has(st.role));
+    }
+  } catch (err) {
+    // A lookup failure must not kill the chain. Fail open to the full
+    // sequence so no approval is lost to the switch check.
+    logger.warn({ projectId: String(projectId), err: String(err) }, 'client step switch lookup failed, keeping all steps');
+  }
+  return applicable;
+}
+
 export function applicableSteps(steps: IWorkflowStep[], amount: number): IWorkflowStep[] {
   return steps
     .filter((step) => {
@@ -68,7 +104,11 @@ export async function start(input: StartInput): Promise<{
     throw errors.notFound(`No active workflow named ${input.workflowKey}`);
   }
 
-  const steps = applicableSteps(workflow.steps, input.amount);
+  const steps = await resolveSteps(
+    workflow.steps,
+    input.amount,
+    input.projectId ? new Types.ObjectId(input.projectId) : null,
+  );
 
   // A workflow whose steps all fall outside the amount band has no chain.
   // The document is approved outright rather than stuck forever.
@@ -126,11 +166,65 @@ export async function start(input: StartInput): Promise<{
     await instance.save();
   }
 
+  // CR-05: a drawing/document release opens its transmittal row so the
+  // transmittal log (sent on, due back, response, received on) updates
+  // automatically for the whole chain's life.
+  if (workflow.key === 'drawing_approval') {
+    await openDocumentTransmittal({
+      workflowKey: workflow.key,
+      entity: input.entity,
+      entityId: input.entityId,
+      projectId: (instance.projectId ?? null) as unknown as import('mongoose').Types.ObjectId | null,
+      actor: {
+        id: String(input.requestedBy),
+        email: input.requestedByEmail,
+        name: creator?.name ?? '',
+      },
+    });
+  }
+
+  // CR-06: when a milestone claim chain opens on the PM step, flip the
+  // milestone row to "Completion claimed".
+  if (workflow.key === 'milestone_certification') {
+    await markMilestoneClaimed({
+      entity: input.entity,
+      entityId: input.entityId,
+      projectId: (instance.projectId ?? null) as unknown as import('mongoose').Types.ObjectId | null,
+      actor: {
+        id: String(input.requestedBy),
+        email: input.requestedByEmail,
+        name: creator?.name ?? '',
+      },
+    });
+  }
+
+  // CR-08: if the chain has parked on a client step, open the log row now.
+  // The creator submitted, so they are the 'submitted by' actor.
+  const openStep = steps.find((st) => st.order === instance.currentStep);
+  if (instance.status === 'pending' && openStep && CLIENT_ROLES.has(openStep.role)) {
+    await ensureClientLogRow({
+      instanceId: String(instance._id),
+      entity: input.entity,
+      entityId: input.entityId,
+      projectId: (instance.projectId ?? null) as unknown as import('mongoose').Types.ObjectId | null,
+      actor: {
+        id: String(input.requestedBy),
+        email: input.requestedByEmail,
+        name: creator?.name ?? '',
+      },
+    });
+  }
+
   return {
     id: String(instance._id),
     status: instance.status,
     totalSteps: steps.length,
   };
+}
+
+/** True when the given instance has reached its final step. */
+function isLastRef(instance: IApprovalInstance, steps: IWorkflowStep[]): boolean {
+  return instance.currentStep === steps[steps.length - 1]?.order;
 }
 
 export type ActInput = {
@@ -148,6 +242,10 @@ export type ActInput = {
   actorName?: string;
   action: 'approve' | 'reject' | 'return';
   remark?: string;
+  /** CR-02: evidence attachment the actor files with the decision. */
+  evidence?: { url: string; name: string } | null;
+  /** CR-02: the device IP the decision was made from. */
+  ip?: string;
 };
 
 /**
@@ -186,12 +284,45 @@ export async function act(input: ActInput): Promise<{
     throw errors.notFound('The workflow for this approval no longer exists');
   }
 
-  const steps = applicableSteps(workflow.steps, instance.amount);
+  const steps = await resolveSteps(
+    workflow.steps,
+    instance.amount,
+    instance.projectId,
+  );
 
-  const step = steps.find((s) => s.order === instance.currentStep);
+  let step = steps.find((s) => s.order === instance.currentStep);
   if (!step) {
-    // The chain changed under us. Fail closed rather than approve silently.
-    throw errors.conflict('The approval chain changed. This approval is cancelled.');
+    // CR-04: the switch or a band change dropped the step we were parked on,
+    // so the recorded currentStep no longer exists in the active sequence.
+    // Advance past it to the next live step so the chain keeps moving instead
+    // of stalling; only cancel when there is no later step to hand off to.
+    const nextStep = steps.find((s) => s.order > instance.currentStep);
+    if (nextStep) {
+      instance.currentStep = nextStep.order;
+      await instance.save();
+      step = nextStep;
+    } else {
+      // No later step. If the parked step was a client step the switch just
+      // turned off, the remaining chain is satisfied by skipping — mark the
+      // instance approved rather than cancelling a valid approval.
+      const parked = workflow.steps.find((s) => s.order === instance.currentStep);
+      if (parked && CLIENT_ROLES.has(parked.role) && instance.status === 'pending') {
+        instance.status = 'approved';
+        instance.awaitingUser = null;
+        instance.completedAt = new Date();
+        await syncRecordStatus(instance, 'approved');
+        await instance.save();
+        return {
+          id: String(instance._id),
+          status: instance.status,
+          currentStep: instance.currentStep,
+          totalSteps: instance.totalSteps,
+        };
+      }
+      // The chain genuinely changed under us. Fail closed rather than
+      // approve silently.
+      throw errors.conflict('The approval chain changed. This approval is cancelled.');
+    }
   }
 
   if (step.role !== input.actorRole) {
@@ -245,6 +376,8 @@ export async function act(input: ActInput): Promise<{
     actorName: input.actorName ?? '',
     action: mapped,
     remark: input.remark ?? '',
+    ip: input.ip ?? '',
+    evidence: input.evidence ?? null,
     at: new Date(),
   });
 
@@ -291,6 +424,41 @@ export async function act(input: ActInput): Promise<{
         }
       }
 
+      // CR-22: onboarding approval. When the chain completes, read the
+      // onboarding row and auto-create the project from it, then open the
+      // activation chain. Runs on the final-step approve, before the record
+      // status sync. Never throws into the act path: a failure logs and the
+      // row stays approved, an admin can retry the create manually.
+      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'onboarding') {
+        try {
+          await runOnboardingCreate(instance, {
+            id: String(input.actorId),
+            email: input.actorEmail,
+            name: input.actorName ?? '',
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'onboarding auto-create failed',
+          );
+        }
+      }
+
+      // CR-25: scope change approval. When the chain completes, rewrite the
+      // target project's service lines from the row's new selection and re-fan
+      // the modules out. Never throws into the act path; a failure logs and
+      // leaves the row for a manual retry.
+      if (instance.workflowKey === 'scope_change_approval' && instance.entity === 'scope_change') {
+        try {
+          await runScopeChangeApply(instance, { id: String(input.actorId) });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'scope change apply failed',
+          );
+        }
+      }
+
       // Record status sync: when a chain on a transaction register completes,
       // flip the underlying record from "Pending approval" to its terminal
       // status. The record's data.status is the field the BOQ screen reads to
@@ -303,6 +471,101 @@ export async function act(input: ActInput): Promise<{
   }
 
   await instance.save();
+
+  // CR-08: when the step that just closed is a client step, record the
+  // client's decision on the log row and lock it. Only approve/return/reject
+  // carry a decision; a pass-through that advances the chain records nothing
+  // here (the log row is opened by ensureClientLogRow instead).
+  // CR-05: when the client decides on a drawing/document chain, the
+  // transmittal row closes with the response and, on a return (code C), a
+  // resubmission task lands with the document raiser.
+  if (
+    workflow.key === 'drawing_approval' &&
+    CLIENT_ROLES.has(step.role) &&
+    (mapped === 'approved' || mapped === 'returned' || mapped === 'rejected')
+  ) {
+    const outcome =
+      mapped === 'approved' ? ((input.remark ?? '').trim() !== '' ? 'Approved with comments' : 'Approved')
+      : mapped === 'returned' ? 'Returned'
+      : 'Rejected';
+    await recordDocumentDecision({
+      entity: instance.entity,
+      entityId: instance.entityId,
+      decision: outcome,
+      projectId: (instance.projectId ?? null) as unknown as import('mongoose').Types.ObjectId | null,
+      actor: {
+        id: String(input.actorId),
+        email: input.actorEmail,
+        name: input.actorName ?? '',
+      },
+      requester: {
+        email: instance.requestedByEmail,
+        name: instance.actions[0]?.actorName ?? '',
+      },
+    });
+  }
+
+  // CR-06: when the client certifies a schedule milestone, the milestone
+  // row flips to "Client certified" (or "Returned by client" on a return)
+  // and its linked payment milestone moves to "Due".
+  if (
+    workflow.key === 'milestone_certification' &&
+    CLIENT_ROLES.has(step.role) &&
+    (mapped === 'approved' || mapped === 'returned')
+  ) {
+    // The schedule row flip runs through the client_approvals decision map
+    // when the log row records the decision; the payment "Due" flip is the
+    // one effect that needs a direct hook.
+    await certifyMilestonePayment({
+      entity: instance.entity,
+      entityId: instance.entityId,
+      projectId: (instance.projectId ?? null) as unknown as import('mongoose').Types.ObjectId | null,
+      actor: {
+        id: String(input.actorId),
+        email: input.actorEmail,
+        name: input.actorName ?? '',
+      },
+    });
+  }
+
+  if (
+    CLIENT_ROLES.has(step.role) &&
+    (mapped === 'approved' || mapped === 'returned' || mapped === 'rejected')
+  ) {
+    await recordClientDecision({
+      instanceId: String(instance._id),
+      entity: instance.entity,
+      entityId: instance.entityId,
+      projectId: (instance.projectId ?? null) as unknown as import('mongoose').Types.ObjectId | null,
+      action: input.action,
+      remark: input.remark ?? '',
+      evidence: input.evidence ?? null,
+      ip: input.ip ?? '',
+      actor: {
+        id: String(input.actorId),
+        email: input.actorEmail,
+        name: input.actorName ?? '',
+      },
+    });
+  }
+
+  // CR-08: if we advanced onto a client step, open the Pending log row.
+  if (mapped === 'approved' && !isLastRef(instance, steps)) {
+    const next = steps.find((st) => st.order === instance.currentStep);
+    if (next && CLIENT_ROLES.has(next.role)) {
+      await ensureClientLogRow({
+        instanceId: String(instance._id),
+        entity: instance.entity,
+        entityId: instance.entityId,
+        projectId: (instance.projectId ?? null) as unknown as import('mongoose').Types.ObjectId | null,
+        actor: {
+          id: String(input.actorId),
+          email: input.actorEmail,
+          name: input.actorName ?? '',
+        },
+      });
+    }
+  }
 
   // Notify the requester of the decision. The approver's note (remark) is the
   // payload; the notification is a separate, write-once record so the queue
@@ -771,6 +1034,71 @@ export async function queueFor(
   return result;
 }
 
+/**
+ * CR-22: read the approved onboarding row and hand it to the auto-create
+ * service. The service parses the service selection and creates the project;
+ * this wrapper is where the act path stays a single, catchable call.
+ */
+async function runOnboardingCreate(
+  instance: { entity: string; entityId: string },
+  actor: { id: string; email: string; name: string },
+): Promise<void> {
+  const row = await DataRecord.findOne({
+    typeKey: instance.entity,
+    ref: instance.entityId,
+    deletedAt: null,
+  }).exec();
+  if (!row) return;
+  const createdId = await createProjectFromOnboarding({ onboarding: row, actor });
+  // Flip the onboarding row to its terminal status only when the create
+  // actually happened. A failed auto-create leaves the row where it is so
+  // the reason is visible and the create can be retried, not silently marked
+  // approved against a project that does not exist.
+  if (createdId) {
+    row.data = { ...(row.data as Record<string, unknown>), status: 'Approved' };
+    await row.save();
+  }
+}
+
+/**
+ * CR-25: read the approved scope_change row and rewrite the target project's
+ * service lines. The project is the row's `data.project` ref, not the
+ * generic projectId (the engine does not map ref fields onto it). Same shape
+ * as the onboarding hook: never throws into the act path; the row only flips
+ * to Approved when the apply actually ran.
+ */
+async function runScopeChangeApply(
+  instance: { entity: string; entityId: string },
+  actor: { id: string },
+): Promise<void> {
+  const row = await DataRecord.findOne({
+    typeKey: instance.entity,
+    ref: instance.entityId,
+    deletedAt: null,
+  }).exec();
+  if (!row) return;
+
+  const data = row.data as Record<string, unknown>;
+  const projectId = String(data.project ?? '').trim();
+  if (!projectId) return;
+
+  const targetStages = parseServiceSelection(String(data.newServices ?? ''));
+  if (targetStages.length === 0) return;
+
+  const result = await applyServiceLines(projectId, targetStages, actor);
+  if (result.added.length > 0 || result.dropped.length > 0) {
+    row.data = {
+      ...data,
+      status: 'Approved',
+      appliedAdded: result.added.join(', '),
+      appliedDropped: result.dropped.join(', '),
+    };
+  } else {
+    row.data = { ...data, status: 'Approved' };
+  }
+  await row.save();
+}
+
 /** Marks an approval cancelled. Used when the document is withdrawn. */
 export async function cancel(instanceId: string, actorRole: string): Promise<void> {
   const instance = await ApprovalInstance.findOne({ _id: instanceId, deletedAt: null }).exec();
@@ -804,15 +1132,35 @@ async function syncRecordStatus(
   instance: { entity: string; entityId: string },
   outcome: 'approved' | 'rejected' | 'returned',
 ): Promise<void> {
-  const CHAIN_TYPES = new Set(['boq_register', 'purchase_requirements', 'purchase_orders', 'ra_bills']);
+  const CHAIN_TYPES = new Set([
+    'boq_register',
+    'purchase_requirements',
+    'purchase_orders',
+    'ra_bills',
+    // CR-30: the four missing procurement flows. Each is a register row whose
+    // status the chain owns, so completion flips it like any other.
+    'po_amendments',
+    'vendor_payments',
+    'advance_payments',
+    'dispatch_clearances',
+  ]);
   if (!CHAIN_TYPES.has(instance.entity)) return;
 
+  // "Return to the raiser" is vocabulary per register. The original four read
+  // it "Pending approval" (unchanged); the CR-30 four read it "Under
+  // approval". Approved and rejected are the same word on every one of them.
+  const isCr30 =
+    instance.entity === 'po_amendments' ||
+    instance.entity === 'vendor_payments' ||
+    instance.entity === 'advance_payments' ||
+    instance.entity === 'dispatch_clearances';
+  const pendingWord = isCr30 ? 'Under approval' : 'Pending approval';
   const statusMap: Record<string, string> = {
     approved: 'Approved',
     rejected: 'Rejected',
-    returned: 'Pending approval',
+    returned: pendingWord,
   };
-  const newStatus = statusMap[outcome] ?? 'Pending approval';
+  const newStatus = statusMap[outcome] ?? pendingWord;
 
   try {
     await DataRecord.updateOne(

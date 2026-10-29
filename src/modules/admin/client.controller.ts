@@ -19,11 +19,43 @@ import { Client, type IClient } from './client.model.js';
  * those phases. It is stored, not derived.
  */
 
+export interface IClientContactInput {
+  name: string;
+  designation?: string;
+  email?: string;
+  mobile?: string;
+  approverLevel?: IClient['contacts'][number]['approverLevel'];
+}
+
+const APPROVER_LEVELS = ['Engineer', 'Management', 'Other'] as const;
+
+function sanitizeContacts(value: unknown): IClient['contacts'] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw errors.validation('contacts must be a list');
+  return value.map((c) => {
+    const o = (c ?? {}) as Record<string, unknown>;
+    const name = String(o.name ?? '').trim();
+    if (!name) throw errors.validation('contact name is required');
+    const approverLevel = String(o.approverLevel ?? 'Engineer');
+    if (!(APPROVER_LEVELS as readonly string[]).includes(approverLevel)) {
+      throw errors.validation(`Unknown approver level: ${approverLevel}`);
+    }
+    return {
+      name,
+      designation: String(o.designation ?? '').trim(),
+      email: String(o.email ?? '').trim().toLowerCase(),
+      mobile: String(o.mobile ?? '').trim(),
+      approverLevel: approverLevel as IClient['contacts'][number]['approverLevel'],
+    };
+  });
+}
+
 interface ClientBody {
   code?: string;
   name?: string;
   plant?: string;
   services?: IClient['services'];
+  contacts?: IClientContactInput[];
   contactName?: string;
   contactEmail?: string;
   contactPhone?: string;
@@ -71,6 +103,7 @@ export async function createClientController(req: Request, res: Response): Promi
     name,
     plant: (body.plant ?? '').trim(),
     services: body.services ?? [],
+    contacts: sanitizeContacts(body.contacts),
     contactName: (body.contactName ?? '').trim(),
     contactEmail: (body.contactEmail ?? '').trim().toLowerCase(),
     contactPhone: (body.contactPhone ?? '').trim(),
@@ -103,6 +136,7 @@ export async function updateClientController(req: Request, res: Response): Promi
   if (body.name !== undefined) client.name = body.name.trim();
   if (body.plant !== undefined) client.plant = body.plant.trim();
   if (body.services !== undefined) client.services = body.services;
+  if (body.contacts !== undefined) client.contacts = sanitizeContacts(body.contacts);
   if (body.contactName !== undefined) client.contactName = body.contactName.trim();
   if (body.contactEmail !== undefined) client.contactEmail = body.contactEmail.trim().toLowerCase();
   if (body.contactPhone !== undefined) client.contactPhone = body.contactPhone.trim();
@@ -157,6 +191,7 @@ function serializeClient(c: IClient) {
     name: c.name,
     plant: c.plant,
     services: [...c.services],
+    contacts: [...(c.contacts ?? [])],
     contactName: c.contactName,
     contactEmail: c.contactEmail,
     contactPhone: c.contactPhone,

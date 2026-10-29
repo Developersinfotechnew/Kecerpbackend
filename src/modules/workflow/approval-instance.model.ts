@@ -22,6 +22,12 @@ export interface IApprovalAction {
   remark: string;
 
   at: Date;
+
+  /** CR-02: the device IP a decision was made from. */
+  ip?: string;
+  /** CR-02: evidence attachment, when the decision carries one. */
+  evidence?: { url: string; name: string } | null;
+
 }
 
 export type Priority = 'High' | 'Medium' | 'Low';
@@ -95,6 +101,15 @@ const approvalActionSchema = new Schema<IApprovalAction>(
       required: true,
     },
     remark: { type: String, default: '' },
+
+    /** CR-02: the device IP a decision was made from, stored on the audit row. */
+    ip: { type: String, default: '' },
+
+    /** CR-02: evidence attachment (signed copy, marked-up drawing) per decision. */
+    evidence: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
 
     at: { type: Date, default: () => new Date() },
   },

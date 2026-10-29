@@ -123,6 +123,11 @@ export interface ProjectOut {
   cpi: number;
   openActions: number;
   health: 'green' | 'amber' | 'red';
+  /**
+   * CR-04: when false, the workflow engine skips this project's client
+   * approval steps; KEC records the client's signed copy as evidence instead.
+   */
+  clientApprovalsEnabled: boolean;
   templateVersion: string;
   crmAccountId: string;
   crmDealId: string;
@@ -166,6 +171,7 @@ interface ProjectLike {
   cpi: number;
   openActions: number;
   health: 'green' | 'amber' | 'red';
+  clientApprovalsEnabled?: boolean;
   templateVersion: string;
   crmAccountId: string;
   crmDealId: string;
@@ -209,6 +215,7 @@ export function serializeProject(p: ProjectLike, stages: ProjectLike[] = []): Pr
     cpi: p.cpi,
     openActions: p.openActions,
     health: p.health,
+    clientApprovalsEnabled: p.clientApprovalsEnabled ?? true,
     templateVersion: p.templateVersion,
     crmAccountId: p.crmAccountId,
     crmDealId: p.crmDealId,
@@ -432,6 +439,111 @@ export async function createProjectWithStages(
  * chain does not roll back the project itself. The amount drives the band;
  * creation chains are not amount-gated, so 0 is fine.
  */
+/**
+ * CR-25: switch a project's service lines after onboarding.
+ *
+ * Rewrites the master's enabledStages to the target set and fans out a stage
+ * sub-project for every newly added line, copying the same fields a fresh
+ * create would write. Dropped lines are removed from enabledStages only —
+ * their sub-project and register data stay, because a scope change is
+ * additive-on-record: history is never deleted. A failed fan-out leaves the
+ * master unchanged, not half-updated.
+ *
+ * Returns the newly added stage codes; the caller logs, it does not throw
+ * into the approval act path.
+ */
+export async function applyServiceLines(
+  masterId: string,
+  targetStages: Stage[],
+  actor: { id: string },
+): Promise<{ added: Stage[]; dropped: Stage[] }> {
+  const master = await Project.findById(masterId).exec();
+  if (!master || master.kind !== 'master') {
+    throw errors.notFound('Project not found or not a master');
+  }
+
+  const valid = targetStages.filter((s) => (STAGES as readonly string[]).includes(s));
+  if (valid.length === 0) {
+    throw errors.validation('At least one service line must remain enabled');
+  }
+
+  const current = master.enabledStages ?? [];
+  const added = valid.filter((s) => !current.includes(s));
+  const dropped = current.filter((s) => !valid.includes(s));
+
+  // Nothing changed: record the move as a no-op so the approval still lands
+  // on a consistent row.
+  if (added.length === 0 && dropped.length === 0) {
+    return { added: [], dropped: [] };
+  }
+
+  const contractValue = round(master.contractValue ?? 0);
+  const stageDoc = (stage: Stage): Record<string, unknown> => {
+    const value = round(contractValue * STAGE_BUDGET_SHARE[stage]);
+    return {
+      code: `${master.code}${STAGE_SUFFIX[stage]}`,
+      name: `${master.name} · ${stage.toUpperCase()} ${STAGE_LABEL[stage]}`,
+      location: master.location,
+      technology: master.technology,
+      pm: master.pm,
+      clientId: master.clientId,
+      capacityTpd: master.capacityTpd,
+      contractNo: master.contractNo,
+      currency: master.currency,
+      projectType: master.projectType,
+      targetMargin: master.targetMargin,
+      contractValue: value,
+      budget: value,
+      baselineStart: master.baselineStart,
+      baselineFinish: master.baselineFinish,
+      health: master.health,
+      templateVersion: master.templateVersion,
+      crmAccountId: master.crmAccountId,
+      crmDealId: master.crmDealId,
+      dmsFolderId: '',
+      startDate: master.startDate,
+      endDate: master.endDate,
+      status: 'planning' as ProjectStatus,
+      kind: 'stage' as ProjectKind,
+      stage,
+      parentProjectId: master._id,
+      stages: [] as Types.ObjectId[],
+      enabledStages: valid,
+      managerId: master.managerId,
+      deletedAt: null,
+    };
+  };
+
+  // Fan out the new lines. On failure, remove any stage created this pass and
+  // leave the master's enabledStages as they were.
+  try {
+    if (added.length > 0) {
+      const newStages = await Project.create(added.map((stage) => stageDoc(stage)));
+      master.set(
+        'stages',
+        [
+          ...(master.stages ?? []),
+          ...newStages.map((s) => (s as { _id: Types.ObjectId })._id),
+        ],
+      );
+    }
+    master.enabledStages = valid;
+    // The actor id is the audit record of who approved the change; the model
+    // carries no updatedBy, so it lives on the scope_change row instead.
+    void actor;
+    await master.save();
+  } catch (err) {
+    if (added.length > 0) {
+      await Project.deleteMany({ parentProjectId: master._id, stage: { $in: added } }).catch(
+        () => undefined,
+      );
+    }
+    throw err;
+  }
+
+  return { added, dropped };
+}
+
 export async function startProjectCreationChain(
   master: IProject,
   requestedBy: string,
