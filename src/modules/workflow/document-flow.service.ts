@@ -18,7 +18,8 @@ import { getTypeOrFail, createRecord, updateRecord, type Actor } from '../record
  * approval action that triggered it.
  */
 
-const DRAWING_FLOW = 'drawing_approval';
+/** Flows that run the transmittal discipline (DCI rows transmittal the same way). */
+const DRAWING_FLOWS = new Set(['drawing_approval', 'dci_approval']);
 
 /** entity → the register fields that carry the transmittal's doc reference. */
 const DOC_FIELDS: Record<string, { docNo: string; title: string; rev?: string }> = {
@@ -58,7 +59,7 @@ export async function openDocumentTransmittal(params: {
   projectId: Types.ObjectId | null;
   actor: Actor;
 }): Promise<void> {
-  if (params.workflowKey !== DRAWING_FLOW) return;
+  if (!DRAWING_FLOWS.has(params.workflowKey)) return;
   const fields = DOC_FIELDS[params.entity];
   if (!fields) return;
 
@@ -285,4 +286,4 @@ export async function certifyMilestonePayment(params: {
 }
 
 export { MILESTONE_CERT_FLOW };
-export { asActor, DRAWING_FLOW };
+export { asActor, DRAWING_FLOWS };

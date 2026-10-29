@@ -168,8 +168,9 @@ export async function start(input: StartInput): Promise<{
 
   // CR-05: a drawing/document release opens its transmittal row so the
   // transmittal log (sent on, due back, response, received on) updates
-  // automatically for the whole chain's life.
-  if (workflow.key === 'drawing_approval') {
+  // automatically for the whole chain's life. The DCI (Document Control
+  // Index) flow follows the same transmittal discipline.
+  if (workflow.key === 'drawing_approval' || workflow.key === 'dci_approval') {
     await openDocumentTransmittal({
       workflowKey: workflow.key,
       entity: input.entity,
@@ -289,6 +290,11 @@ export async function act(input: ActInput): Promise<{
     instance.amount,
     instance.projectId,
   );
+
+  // Keep the instance's step count honest against the live chain: an admin
+  // may have reconfigured the workflow while this instance was in flight,
+  // and the tracker reads totalSteps, not a start-time snapshot.
+  instance.totalSteps = steps.length;
 
   let step = steps.find((s) => s.order === instance.currentStep);
   if (!step) {
@@ -465,7 +471,11 @@ export async function act(input: ActInput): Promise<{
       // decide what to show, so this is what makes the row change colour.
       await syncRecordStatus(instance, 'approved');
     } else {
-      instance.currentStep = step.order + 1;
+      // Hand off to the next step in the LIVE chain, not order + 1. An
+      // admin may have deleted a middle step, so the successor is the next
+      // order that still exists in the sequence.
+      const nextOrder = steps.find((st) => st.order > step.order)?.order;
+      instance.currentStep = nextOrder ?? step.order + 1;
       instance.awaitingUser = null;
     }
   }
@@ -480,7 +490,7 @@ export async function act(input: ActInput): Promise<{
   // transmittal row closes with the response and, on a return (code C), a
   // resubmission task lands with the document raiser.
   if (
-    workflow.key === 'drawing_approval' &&
+    (workflow.key === 'drawing_approval' || workflow.key === 'dci_approval') &&
     CLIENT_ROLES.has(step.role) &&
     (mapped === 'approved' || mapped === 'returned' || mapped === 'rejected')
   ) {
@@ -755,6 +765,11 @@ export async function historyFor(
     .limit(500)
     .exec();
 
+  const allWorkflows = await Workflow.find({ isActive: true, deletedAt: null })
+    .select('key steps')
+    .exec();
+  const workflowMap = new Map(allWorkflows.map((w) => [w.key, w.steps]));
+
   const result: unknown[] = [];
 
   for (const instance of instances) {
@@ -802,6 +817,33 @@ export async function historyFor(
       createdAt: instance.createdAt,
       updatedAt: instance.updatedAt,
       completedAt: instance.completedAt,
+      // The step-by-step tracker: the live chain at this amount, each step
+      // marked done / current / pending, plus the decisions recorded on it.
+      chain: (workflowMap.get(instance.workflowKey)
+        ? applicableSteps(workflowMap.get(instance.workflowKey)!, instance.amount)
+        : []
+      ).map((st) => {
+        // Terminal instances mark every step up to the final decision as done;
+        // open instances mark the parking step as current.
+        const state =
+          st.order < instance.currentStep
+            ? 'done'
+            : st.order === instance.currentStep
+              ? instance.status === 'pending'
+                ? 'current'
+                : 'done'
+              : 'pending';
+        return { order: st.order, name: st.name, role: st.role, state };
+      }),
+      actions: instance.actions.map((a) => ({
+        stepOrder: a.stepOrder,
+        role: a.role,
+        actorEmail: a.actorEmail,
+        actorName: a.actorName,
+        action: a.action,
+        remark: a.remark ?? '',
+        at: a.at,
+      })),
     });
   }
 
@@ -878,6 +920,9 @@ export async function resubmit(input: ResubmitInput): Promise<{
     at: new Date(),
   });
 
+  // Live step count: the chain may have been reconfigured since the item
+  // was first raised, so resubmission restarts against the live definition.
+  instance.totalSteps = steps.length;
   instance.awaitingUser = null;
   instance.currentStep = first.order;
 
@@ -985,19 +1030,17 @@ export async function queueFor(
   const workflowMap = new Map(allWorkflows.map((w) => [w.key, w.steps]));
 
   // The set of (projectId, role) pairs this user holds. One query instead of
-  // one per instance. The gate is skipped for two cases: a user with
-  // projectScopeAll (they see every project by role, no team check) and a
-  // platform role (superadmin, ceo). For everyone else the team membership is
-  // required, so a site engineer on Jaipur does not see Kanpur approvals.
+  // one per instance. An approval is project-specific: a PO raised on the
+  // Delhi project goes only to Delhi's team for that step's role, so the
+  // team gate applies to everyone except platform roles (superadmin, ceo),
+  // who may intervene on any project.
   const memberships = await ProjectTeam.find({ userId: actorId, deletedAt: null })
     .select('projectId role')
     .exec();
   const teamRoles = new Set(memberships.map((m) => `${String(m.projectId)}:${m.role}`));
 
   const isPlatform = actorRole === 'superadmin' || actorRole === 'ceo';
-  // projectScopeAll users have no team gate: they see every project by role.
-  // Scoped users (projectScopeAll false) must pass the team check.
-  const skipTeamGate = projectScope.all || isPlatform;
+  const skipTeamGate = isPlatform;
 
   const result: unknown[] = [];
 
@@ -1025,9 +1068,35 @@ export async function queueFor(
       projectId,
       stepOrder: step.order,
       stepName: step.name,
-      totalSteps: instance.totalSteps,
+      // Live total against the current chain definition, not the start-time
+      // snapshot: an admin edit mid-flight must not leave the queue showing
+      // a stale step count.
+      totalSteps: applicable.length,
       requestedByEmail: instance.requestedByEmail,
       createdAt: instance.createdAt,
+      // Live chain with per-step states, so the queue row shows where this
+      // item sits in its workflow: which steps are passed, which one is
+      // waiting on this role, which are still ahead.
+      chain: applicable.map((st) => ({
+        order: st.order,
+        name: st.name,
+        role: st.role,
+        state:
+          st.order < step.order
+            ? 'done'
+            : st.order === step.order
+              ? 'current'
+              : 'pending',
+      })),
+      actions: instance.actions.map((a) => ({
+        stepOrder: a.stepOrder,
+        role: a.role,
+        actorEmail: a.actorEmail,
+        actorName: a.actorName,
+        action: a.action,
+        remark: a.remark ?? '',
+        at: a.at,
+      })),
     });
   }
 

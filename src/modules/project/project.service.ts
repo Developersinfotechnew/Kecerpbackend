@@ -68,6 +68,8 @@ export interface CreateProjectInput {
   clientId: string;
   capacityTpd?: number | undefined;
   contractValue?: number | undefined;
+  /** Approved budget envelope, ₹L. Falls back to the contract value when unset. */
+  budget?: number | undefined;
   contractNo?: string | undefined;
   currency?: string | undefined;
   projectType?: string | undefined;
@@ -128,6 +130,7 @@ export interface ProjectOut {
    * approval steps; KEC records the client's signed copy as evidence instead.
    */
   clientApprovalsEnabled: boolean;
+  dprCutoffTime: string | undefined;
   templateVersion: string;
   crmAccountId: string;
   crmDealId: string;
@@ -172,6 +175,7 @@ interface ProjectLike {
   openActions: number;
   health: 'green' | 'amber' | 'red';
   clientApprovalsEnabled?: boolean;
+  dprCutoffTime?: string;
   templateVersion: string;
   crmAccountId: string;
   crmDealId: string;
@@ -216,6 +220,7 @@ export function serializeProject(p: ProjectLike, stages: ProjectLike[] = []): Pr
     openActions: p.openActions,
     health: p.health,
     clientApprovalsEnabled: p.clientApprovalsEnabled ?? true,
+    dprCutoffTime: p.dprCutoffTime,
     templateVersion: p.templateVersion,
     crmAccountId: p.crmAccountId,
     crmDealId: p.crmDealId,
@@ -377,7 +382,9 @@ export async function createProjectWithStages(
     projectType: input.projectType ?? 'EPC',
     targetMargin: input.targetMargin ?? 0,
     contractValue,
-    budget: contractValue,
+    // An explicit budget envelope is the approved number; when the form
+    // leaves it blank the contract value is the starting envelope, as before.
+    budget: input.budget ?? contractValue,
     baselineStart: toDate(input.baselineStart),
     baselineFinish: toDate(input.baselineFinish),
     health: input.health ?? 'green',

@@ -170,6 +170,10 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     entity: 'material_issue',
     steps: [
       { order: 1, name: 'Store / site confirmation', role: 'storekeeper', minAmount: 0, maxAmount: 0, parallel: false },
+      // CR-18: PLACEHOLDER minAmount: 1 (₹ rupees) — PM step applies to every
+      // non-zero amount. No record type opens this chain yet, so the value is
+      // dormant; confirm KEC's actual PM-sanction threshold for material issue
+      // with the client and set it here (rupees) when wiring the trigger.
       { order: 2, name: 'PM approval where required', role: 'projectmanager', minAmount: 1, maxAmount: 0, parallel: false },
     ],
   },
@@ -280,6 +284,11 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     entity: 'document',
     steps: [
       { order: 1, name: 'Compliance review', role: 'compliance', minAmount: 0, maxAmount: 0, parallel: false },
+      // CR-18: PLACEHOLDER minAmount: 1 (₹ rupees) — PM step applies to every
+      // non-zero amount. No record type opens this chain yet, so the value is
+      // dormant; confirm KEC's actual PM-sanction threshold for document
+      // publication with the client and set it here (rupees) when wiring the
+      // trigger.
       { order: 2, name: 'PM approves publication', role: 'projectmanager', minAmount: 1, maxAmount: 0, parallel: false },
     ],
   },
@@ -347,6 +356,24 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     ],
   },
 
+  // ── Document Control Index approval (KEC spec, Critical) ──────────────
+  // A DCI row (master, datasheet, calculation, as-built, SOP, O&M) goes
+  // through the document controller first, then PM release, then the client
+  // review code. No amount band; role-driven. The client step is dropped
+  // automatically when the project's clientApprovalsEnabled switch is off,
+  // and every client decision still lands on the client_approvals log.
+  {
+    key: 'dci_approval',
+    label: 'Document control index approval',
+    description: 'DCI row release: document control review, PM release, client review code A/B/C/D.',
+    entity: 'document',
+    steps: [
+      { order: 1, name: 'Document control review', role: 'compliance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'PM review and release', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Client review code', role: 'clientengineer', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
   // ── Milestone completion & certification (CR-06) ───────────────────────
   // PM marks complete with evidence, the PMC director confirms, the client
   // certifies (approve / return). On certification the linked payment
@@ -361,6 +388,38 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
       { order: 1, name: 'PM completion claim (evidence)', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'PMC director confirmation', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 3, name: 'Client certification', role: 'clientmgmt', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  // ── As-built & handover (KEC spec, Critical) ─────────────────────────
+  // The as-built is the final revision of a drawing at handover. QA/QC
+  // verifies the issue is against the current IFC revision, PM confirms
+  // handover readiness, and the client certifies. No amount band; role-driven.
+  {
+    key: 'as_built_approval',
+    label: 'As-built approval',
+    description: 'As-built final revision: QA/QC verifies against current IFC, PM confirms handover, client certifies.',
+    entity: 'as_built',
+    steps: [
+      { order: 1, name: 'QA/QC verification (vs current IFC)', role: 'compliance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'PM handover confirmation', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Client certification', role: 'clientmgmt', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  // ── RFI / technical query closure (KEC spec, High) ────────────────────
+  // The RFI owner answers, PM reviews the response, and the raiser closes
+  // it. Closure must be by the raiser or the PM, not by the answerer —
+  // self-closure is a hole. No amount band; role-driven.
+  {
+    key: 'rfi_closure',
+    label: 'RFI closure',
+    description: 'RFI answer and closure: owner answers, PM reviews, raiser closes.',
+    entity: 'rfi',
+    steps: [
+      { order: 1, name: 'Owner answer', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'PM review of response', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Raiser closure', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 

@@ -100,6 +100,33 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     amountField: 'value',
     toRupees: 0,
   },
+  // Document Control Index row: document control review, PM release, client
+  // review code. No rupee amount (role-driven) at amount 0.
+  dci_documents: {
+    workflowKey: 'dci_approval',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // KEC Engineering Management mapping: the drawing register had its flow
+  // but no trigger, so the chain could never open from a row. Fixed here.
+  drawing_register: {
+    workflowKey: 'drawing_approval',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // As-built final revision: QA/QC verifies, PM confirms handover, client
+  // certifies. No rupee amount (role-driven).
+  as_built: {
+    workflowKey: 'as_built_approval',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // RFI / technical query: owner answers, PM reviews, raiser closes.
+  rfi_register: {
+    workflowKey: 'rfi_closure',
+    amountField: 'value',
+    toRupees: 0,
+  },
   // CR-30: the four missing procurement flows. The vendor payment band is
   // rupee-driven (PMD to 100L, CEO above); the rest are role-driven.
   po_amendments: {

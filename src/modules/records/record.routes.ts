@@ -8,6 +8,7 @@ import { computeCpm } from './wbs-cpm.service.js';
 import { computeVendorScores } from './vendor-score.service.js';
 import { computeDprPrefill } from './dpr-prefill.service.js';
 import { computeProcurementMis } from './procurement-mis.service.js';
+import { computeDciMis } from './dci-mis.service.js';
 import {
   createRecordController,
   createTypeController,
@@ -162,6 +163,23 @@ recordRouter.get(
     const scope = scopeProjects(user);
     const projectIds = scope.all ? null : scope.ids;
     const data = await computeProcurementMis({
+      projectIds,
+      scopeLabel: scope.all ? 'All projects' : 'In-scope projects',
+    });
+    res.json({ ok: true, data });
+  }),
+);
+
+recordRouter.get(
+  '/dci-mis',
+  requirePerm('dms:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const scope = scopeProjects(user);
+    const projectIds = scope.all ? null : scope.ids;
+    const data = await computeDciMis({
       projectIds,
       scopeLabel: scope.all ? 'All projects' : 'In-scope projects',
     });

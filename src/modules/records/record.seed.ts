@@ -1144,6 +1144,7 @@ f('serviceLine', 'Service line', 'select', {
       }),
       f('version', 'Version', 'text', { listColumn: true, sortOrder: 30 }),
       f('owner', 'Owner', 'text', { listColumn: true, sortOrder: 40 }),
+      f('wbs', 'WBS', 'text', { listColumn: true, sortOrder: 45 }),
       f('updatedOn', 'Updated', 'date', { listColumn: true, sortOrder: 50 }),
       f('size', 'Size', 'text', { listColumn: true, sortOrder: 60 }),
       f('access', 'Access', 'status', {
@@ -1157,9 +1158,9 @@ f('serviceLine', 'Service line', 'select', {
   },
   {
     key: 'dci_documents',
-    label: 'DCI documents',
+    label: 'Document control index',
     description:
-      'Design control issue list. Transmittal register with review code, issue date and due back date.',
+      'Document Control Index (KEC spec, Critical): every document of the project — master, meta-data and control. What document, who created / reviewed / approved, what revision, when formed, to whom issued, current status; plus FAT / SAT / as-built / SOP / O&M deliverable tracking. Linked to project WBS.',
     permissionModule: 'dms',
     suite: 'epc',
     icon: 'send',
@@ -1168,6 +1169,11 @@ f('serviceLine', 'Service line', 'select', {
     fields: [
       f('docNo', 'Document no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
       f('title', 'Title', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('docType', 'Document type', 'select', {
+        options: ['BFD', 'PFD', 'P&ID', 'Civil drawing', 'PDS', 'Equipment datasheet', 'Electrical SLD', 'Instrumentation', 'Interlock', 'Vendor drawing', 'Calculation sheet', 'FAT report', 'SAT report', 'As-built', 'SOP', 'O&M manual', 'Other'],
+        defaultValue: 'Other', listColumn: true, sortOrder: 25,
+      }),
+      f('wbs', 'WBS', 'text', { listColumn: true, sortOrder: 28 }),
       f('discipline', 'Discipline', 'select', {
         options: ['P&ID', 'Plot plan', 'Isometric', 'Structural', 'Civil', 'Electrical', 'HVAC', 'Material', 'Commissioning'],
         listColumn: true, sortOrder: 30,
@@ -1181,13 +1187,20 @@ f('serviceLine', 'Service line', 'select', {
         options: ['A', 'B', 'C', 'D', 'N'],
         align: 'right', listColumn: true, sortOrder: 60,
       }),
-      f('issuedOn', 'Issued', 'date', { listColumn: true, sortOrder: 70 }),
-      f('dueBack', 'Due back', 'date', { listColumn: true, sortOrder: 80 }),
-      f('transmittal', 'Transmittal', 'text', { listColumn: false, sortOrder: 90 }),
+      f('createdBy', 'Created by', 'text', { listColumn: false, sortOrder: 65 }),
+      f('reviewedBy', 'Reviewed by', 'text', { listColumn: false, sortOrder: 70 }),
+      f('approvedBy', 'Approved by', 'text', { listColumn: false, sortOrder: 75 }),
+      f('formedOn', 'Formed on', 'date', { listColumn: false, sortOrder: 80 }),
+      f('issuedOn', 'Issued on', 'date', { listColumn: true, sortOrder: 85 }),
+      f('issuedTo', 'Issued to', 'text', { listColumn: false, sortOrder: 90 }),
+      f('clientRemarks', 'Client remarks (revision after remarks)', 'textarea', { listColumn: false, sortOrder: 95 }),
+      f('dueBack', 'Due back', 'date', { listColumn: true, sortOrder: 100 }),
+      f('transmittal', 'Transmittal', 'text', { listColumn: false, sortOrder: 110 }),
       f('status', 'Status', 'status', {
-        options: ['Issued', 'Awaiting review', 'Overdue', 'Approved', 'Returned'],
-        required: true, defaultValue: 'Issued', align: 'right', listColumn: true, sortOrder: 100,
+        options: ['WIP', 'Internal review', 'In client review', 'Awaiting review', 'Issued', 'Overdue', 'Approved', 'IFC', 'AFC', 'Returned', 'Superseded', 'Withdrawn'],
+        required: true, defaultValue: 'WIP', align: 'right', listColumn: true, sortOrder: 120,
       }),
+      f('file', 'Upload document', 'file', { listColumn: true, sortOrder: 22 }),
     ],
   },
   {
@@ -1419,6 +1432,7 @@ f('serviceLine', 'Service line', 'select', {
     fields: [
       f('documentNo', 'Doc no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
       f('documentTitle', 'Document title', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('owner', 'Owner', 'text', { required: true, listColumn: true, sortOrder: 25 }),
       f('discipline', 'Discipline', 'select', {
         options: ['Civil', 'Structural', 'Mechanical', 'Electrical', 'Piping', 'Process', ' Instrumentation', 'Architecture'],
         required: true, sortOrder: 30,
@@ -1456,9 +1470,11 @@ f('serviceLine', 'Service line', 'select', {
         options: ['IFC', 'For approval', 'For review', 'As-built', 'For construction'],
         sortOrder: 60,
       }),
+      f('approvedBy', 'Approved by', 'text', { listColumn: false, sortOrder: 80 }),
+      f('approvalDate', 'Approval date', 'date', { listColumn: false, sortOrder: 90 }),
       f('status', 'Status', 'status', {
         options: ['Pending', 'Under review', 'Approved', 'Rejected', 'Superseded'],
-        required: true, defaultValue: 'Pending', align: 'right', listColumn: true, sortOrder: 70,
+        required: true, defaultValue: 'Pending', align: 'right', listColumn: true, sortOrder: 100,
       }),
     ],
   },
@@ -1480,6 +1496,7 @@ f('serviceLine', 'Service line', 'select', {
       f('transmittedDate', 'Transmitted date', 'date', { listColumn: true, sortOrder: 60 }),
       f('dueDate', 'Due date', 'date', { listColumn: true, sortOrder: 70 }),
       f('responseDate', 'Response date', 'date', { listColumn: true, sortOrder: 80 }),
+      f('response', 'Response', 'textarea', { listColumn: false, sortOrder: 85 }),
       f('status', 'Status', 'status', {
         options: ['Pending', 'Under review', 'Approved', 'Approved with comments', 'Rejected'],
         required: true, defaultValue: 'Pending', align: 'right', listColumn: true, sortOrder: 90,
@@ -1559,10 +1576,13 @@ f('serviceLine', 'Service line', 'select', {
     fields: [
       f('rfiNo', 'RFI no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
       f('subject', 'Subject', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('owner', 'Owner', 'text', { required: true, listColumn: true, sortOrder: 35 }),
+      f('dueDate', 'Due date', 'date', { listColumn: true, sortOrder: 45 }),
       f('raisedBy', 'Raised by', 'text', { listColumn: true, sortOrder: 30 }),
       f('raisedDate', 'Raised date', 'date', { required: true, listColumn: true, sortOrder: 40 }),
       f('answeredBy', 'Answered by', 'text', { listColumn: true, sortOrder: 50 }),
       f('answerDate', 'Answer date', 'date', { listColumn: true, sortOrder: 60 }),
+      f('response', 'Response', 'textarea', { listColumn: false, sortOrder: 65 }),
       f('impact', 'Impact', 'select', {
         options: ['None', 'Minor', 'Moderate', 'Major'],
         sortOrder: 70,
@@ -1573,6 +1593,35 @@ f('serviceLine', 'Service line', 'select', {
       }),
     ],
   },
+  {
+    key: 'as_built',
+    label: 'As-built register',
+    description:
+      'As-built documents: final revision of each drawing or document at handover, linked to the drawing no. it supersedes, and the handover status.',
+    permissionModule: 'engineering',
+    suite: 'eptp',
+    icon: 'archive',
+    refPrefix: 'ABS',
+    titleField: 'docNo',
+    fields: [
+      f('docNo', 'As-built no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('title', 'Title', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('drawingNo', 'Drawing no. (superseded)', 'text', { listColumn: true, sortOrder: 30 }),
+      f('discipline', 'Discipline', 'select', {
+        options: ['Civil', 'Structural', 'Mechanical', 'Electrical', 'Piping', 'I&C', 'Process', 'Architecture'],
+        listColumn: true, sortOrder: 40,
+      }),
+      f('finalRev', 'Final rev', 'text', { listColumn: true, sortOrder: 50 }),
+      f('issuedOn', 'Issued', 'date', { listColumn: true, sortOrder: 60 }),
+      f('approvedBy', 'Approved by', 'text', { listColumn: false, sortOrder: 70 }),
+      f('file', 'File', 'file', { listColumn: true, sortOrder: 80 }),
+      f('status', 'Status', 'status', {
+        options: ['In progress', 'Issued', 'Client accepted', 'Handover complete'],
+        required: true, defaultValue: 'In progress', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+
   {
     key: 'qaqc_inspections',
     label: 'QA/QC inspections',

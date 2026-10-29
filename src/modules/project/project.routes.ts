@@ -256,6 +256,7 @@ projectRouter.post(
       projectType?: string;
       targetMargin?: number;
       contractValue?: number;
+      budget?: number;
       baselineStart?: string | null;
       baselineFinish?: string | null;
       health?: 'green' | 'amber' | 'red';
@@ -283,6 +284,7 @@ projectRouter.post(
         projectType: body.projectType,
         targetMargin: body.targetMargin,
         contractValue: body.contractValue,
+        budget: body.budget,
         baselineStart: body.baselineStart,
         baselineFinish: body.baselineFinish,
         health: body.health,
@@ -489,6 +491,35 @@ projectRouter.post(
     });
 
     res.status(201).json({ ok: true, data: { id: String(member._id), userId, role } });
+  }),
+);
+
+projectRouter.patch(
+  '/:id/team/:memberId',
+  requireRole('superadmin'),
+  asyncHandler(async (req, res) => {
+    const id = String(req.params.id ?? '');
+    const memberId = String(req.params.memberId ?? '');
+    const body = req.body as { role?: string };
+    const role = String(body.role ?? '').trim();
+    if (!role) {
+      res.status(422).json({
+        ok: false,
+        error: { code: 'VALIDATION_FAILED', message: 'role is required' },
+      });
+      return;
+    }
+
+    const member = await ProjectTeam.findOne({ _id: memberId, projectId: id, deletedAt: null }).exec();
+    if (!member) {
+      res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Team member not found' } });
+      return;
+    }
+
+    member.role = role;
+    await member.save();
+
+    res.json({ ok: true, data: { id: String(member._id), userId: String(member.userId), role } });
   }),
 );
 

@@ -411,10 +411,16 @@ const DECISION_STATUS_MAP: Record<string, Record<string, string[]>> = {
     rejected: ['Rejected'],
   },
   dci_documents: {
-    approved: ['Approved'],
-    'approved_with_comments': ['Approved'],
+    approved: ['Approved', 'IFC', 'AFC'],
+    'approved_with_comments': ['Approved', 'IFC', 'AFC'],
     returned: ['Returned'],
     rejected: ['Returned'],
+  },
+  as_built: {
+    approved: ['Client accepted'],
+    'approved_with_comments': ['Client accepted'],
+    returned: ['In progress'],
+    rejected: ['In progress'],
   },
   boq_register: {
     approved: ['Approved'],

@@ -203,7 +203,11 @@ workflowRouter.post(
     }
 
     const isPlatform = user.role === 'superadmin' || user.role === 'ceo';
-    const skipTeamGate = user.projectScopeAll || isPlatform;
+    // Every approval is project-specific: even projectScopeAll users (they
+    // may *see* queues across projects) must be on this project's team for
+    // the step's role to act on it. Only platform roles skip the gate —
+    // a CEO or superadmin may intervene on any project.
+    const skipTeamGate = isPlatform;
 
     const result = await act({
       instanceId: id,
