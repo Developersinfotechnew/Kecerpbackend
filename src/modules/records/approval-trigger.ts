@@ -144,10 +144,12 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     amountField: 'amount',
     toRupees: 100_000,
   },
-  dispatch_clearances: {
-    workflowKey: 'dispatch_clearance',
+  // SOP/PROC/CBG/001 Addendum A: Raise PO. The value field drives the band
+  // split; above 100L the CEO step applies, below it the PMD sanctions.
+  raise_po: {
+    workflowKey: 'raise_po',
     amountField: 'value',
-    toRupees: 0,
+    toRupees: 100_000,
   },
 };
 
@@ -208,7 +210,7 @@ export async function startApprovalForRecord(
       (typeKey === 'po_amendments' ||
         typeKey === 'vendor_payments' ||
         typeKey === 'advance_payments' ||
-        typeKey === 'dispatch_clearances')
+        typeKey === 'raise_po')
     ) {
       record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
       await record.save();

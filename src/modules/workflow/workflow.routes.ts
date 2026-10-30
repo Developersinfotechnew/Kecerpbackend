@@ -4,7 +4,7 @@ import { asyncHandler } from '../../core/middleware/index.js';
 import { authenticate } from '../admin/auth.middleware.js';
 import { requirePerm, requireRole, scopeProjects } from '../admin/authz.middleware.js';
 import { ProjectTeam } from '../project/project-team.model.js';
-import { act, awaitingFor, cancel, historyFor, queueFor, returnedBy, resubmit, start, getInstanceTrail, type HistoryStatus } from './workflow.service.js';
+import { act, awaitingFor, cancel, historyFor, queueFor, recordApprovalState, recordApprovalStatesFor, returnedBy, resubmit, start, getInstanceTrail, type HistoryStatus } from './workflow.service.js';
 import { TRIGGER_TYPE_KEYS, recordPriority } from '../records/approval-trigger.js';
 import { DataRecord } from '../records/record.model.js';
 import {
@@ -289,6 +289,65 @@ workflowRouter.get(
 
     const trail = await getInstanceTrail(id);
     res.json({ ok: true, data: trail });
+  }),
+);
+
+/**
+ * The live approval state of one record, for a register's detail view.
+ *
+ * A register row shows its status word; this answers the full question: is a
+ * chain open, where it sits, who owns the step now, who is next, and what
+ * earlier steps decided. workflow:view, like the trail route: a regular
+ * approver on the record's project may read it, an admin is not required.
+ */
+workflowRouter.get(
+  '/records/:entity/:ref',
+  requirePerm('workflow:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const entity = String(req.params.entity ?? '');
+    const ref = String(req.params.ref ?? '');
+    if (!entity || !ref) {
+      res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'entity and ref are required' } });
+      return;
+    }
+
+    const state = await recordApprovalState(entity, ref);
+    if (!state) {
+      res.json({ ok: true, data: null });
+      return;
+    }
+
+    res.json({ ok: true, data: state });
+  }),
+);
+
+/**
+ * Bulk live chain position for a register's rows: where each record's
+ * approval sits right now, plus who owns the next step. One request, so
+ * the list view does not fan out to N detail calls.
+ */
+workflowRouter.get(
+  '/records/:entity/states',
+  requirePerm('workflow:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const entity = String(req.params.entity ?? '');
+    if (!entity) {
+      res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'entity is required' } });
+      return;
+    }
+    const rawRefs = String(req.query.refs ?? '');
+    const refs = rawRefs
+      ? rawRefs.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200)
+      : [];
+
+    const states = await recordApprovalStatesFor(entity, refs);
+    res.json({ ok: true, data: states });
   }),
 );
 

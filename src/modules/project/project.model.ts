@@ -88,6 +88,13 @@ export interface IProject extends Document {
   /** EPC / CBG / Plant / other. PDF section 5, Project group, mandatory. */
   projectType: string;
 
+  /**
+   * Client batch (item 6): the scope of the project in the client's words.
+   * Captured at creation so a planner reading the master knows exactly what
+   * was bought without opening the contract. Empty until set.
+   */
+  scope: string;
+
   /** Contract value, in lakhs. */
   contractValue: number;
 
@@ -229,6 +236,7 @@ const projectSchema = new Schema<IProject>(
     technology: { type: String, default: 'Bio-CNG', trim: true },
     pm: { type: String, default: '', trim: true },
 
+    scope: { type: String, default: '' },
     contractValue: { type: Number, default: 0, min: 0 },
     targetMargin: { type: Number, default: 0, min: 0, max: 100 },
     contractNo: { type: String, default: '', trim: true },

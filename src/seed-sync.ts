@@ -3,6 +3,7 @@ import { NavEntry, Role } from './modules/admin/index.js';
 import { NAV_SEED } from './modules/admin/nav.seed.js';
 import { ROLES } from './modules/admin/role.seed.js';
 import { RecordType } from './modules/records/record-type.model.js';
+import { DataRecord, Counter } from './modules/records/record.model.js';
 import { RECORD_TYPE_SEED } from './modules/records/record.seed.js';
 import { Workflow } from './modules/workflow/workflow.model.js';
 import { Project } from './modules/project/project.model.js';
@@ -34,6 +35,109 @@ import { backfillMissingApprovals, backfillStuckStepOne } from './modules/record
 let syncing: Promise<void> | null = null;
 
 /**
+ * Vendor master is the live source for every vendor dropdown (GRN, PO,
+ * procurement plan, payments). A brand new deployment has zero rows, so the
+ * dropdowns would be empty and the forms would look broken. Seed a small
+ * starter set on the very first boot only: idempotent — it never touches a
+ * database that already has vendor rows, and admin edits always win.
+ */
+// SOP/PROC/CBG/001 Addendum A: the starter rows now carry the extended vendor
+// master shape — GSTIN, PAN, bank details and the SOP status ladder. The
+// values are placeholders the client replaces at onboarding; Finance still
+// verifies GSTIN and bank before the status moves past 'Finance verified'.
+const VENDOR_SAMPLES: Array<Record<string, unknown>> = [
+  {
+    vendor: 'KEC Engineering Works',
+    category: 'Equipment',
+    contact: 'sales@kecworks.example',
+    rating: 'Excellent',
+    gstin: '24AABCK0000A1Z5',
+    pan: 'AABCK0000A',
+    bankAccountName: 'KEC Engineering Works',
+    bankName: 'SBI',
+    bankAccountNo: '000000000001',
+    ifsc: 'SBIN0000001',
+    accountType: 'Current',
+    status: 'Active',
+  },
+  {
+    vendor: 'Bharat Steel & Alloys',
+    category: 'Material',
+    contact: 'orders@bharatsteel.example',
+    rating: 'Good',
+    gstin: '29AABCB0000B1Z8',
+    pan: 'AABCB0000B',
+    bankAccountName: 'Bharat Steel & Alloys',
+    bankName: 'HDFC',
+    bankAccountNo: '000000000002',
+    ifsc: 'HDFC0000002',
+    accountType: 'Current',
+    status: 'Active',
+  },
+  {
+    vendor: 'Nirav Instrumentation',
+    category: 'IT/Instrumentation',
+    contact: 'support@niravinst.example',
+    rating: 'Good',
+    gstin: '29AACCN0000C1Z1',
+    pan: 'AACCN0000C',
+    bankAccountName: 'Nirav Instrumentation',
+    bankName: 'Axis',
+    bankAccountNo: '000000000003',
+    ifsc: 'AXIS0000003',
+    accountType: 'Current',
+    status: 'Active',
+  },
+  {
+    vendor: 'Shakti Construction Co.',
+    category: 'Construction',
+    contact: 'admin@shakticon.example',
+    rating: 'Average',
+    gstin: '24AADCS0000D1Z4',
+    pan: 'AADCS0000D',
+    bankAccountName: 'Shakti Construction Co.',
+    bankName: 'PNB',
+    bankAccountNo: '000000000004',
+    ifsc: 'PUNB0000004',
+    accountType: 'Current',
+    status: 'Finance verified',
+  },
+];
+
+async function ensureVendorSamples(): Promise<void> {
+  const existing = await DataRecord.countDocuments({
+    typeKey: 'vendor_master',
+    deletedAt: null,
+  }).exec();
+  if (existing > 0) return;
+
+  const actor = { id: '', email: 'seed@kec.local', name: 'System seed' };
+  for (const data of VENDOR_SAMPLES) {
+    // Refs come from the same counter the record engine uses, so the first
+    // admin edit of a sample never collides with a next create.
+    const doc = await Counter.findByIdAndUpdate(
+      'vendor_master',
+      { $inc: { seq: 1 } },
+      { new: true, upsert: true },
+    ).exec();
+    const seq = doc ? doc.seq : existing + 1;
+    await DataRecord.create({
+      typeKey: 'vendor_master',
+      seq,
+      ref: `VND-${String(seq).padStart(4, '0')}`,
+      projectId: null,
+      clientId: null,
+      data,
+      createdBy: actor,
+      updatedBy: actor,
+      isActive: true,
+      deletedAt: null,
+    });
+  }
+  logger.info({ seeded: VENDOR_SAMPLES.length }, 'vendor master starter rows seeded');
+}
+
+/**
  * Syncs every code-defined catalogue into the database.
  *
  * Runs at most once concurrently. A boot that hits two catalogue gaps in quick
@@ -53,6 +157,7 @@ export function syncCatalogues(): Promise<void> {
         syncWorkflows(),
         syncRecordTypes(),
         syncUserClientIds(),
+        ensureVendorSamples(),
       ]);
 
       try {

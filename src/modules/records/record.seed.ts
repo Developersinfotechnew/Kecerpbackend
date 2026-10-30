@@ -49,6 +49,9 @@ function f(
     ...(rest.pattern !== undefined ? { pattern: rest.pattern } : {}),
     // CR-11: table fields declare their row keys.
     ...(rest.tableColumns !== undefined ? { tableColumns: rest.tableColumns } : {}),
+    // Vendor-list pattern: a select points at a source register and RecordForm
+    // loads its live rows as options. Omitted keys stay absent.
+    ...(rest.optionsFrom !== undefined ? { optionsFrom: rest.optionsFrom } : {}),
   };
 }
 
@@ -352,9 +355,10 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         listColumn: false,
         sortOrder: 80,
       }),
-      f('vendor', 'Vendor', 'text', {
+      f('vendor', 'Vendor', 'select', {
         listColumn: false,
         sortOrder: 90,
+        optionsFrom: 'vendor_master',
       }),
       f('poRef', 'PO reference', 'text', {
         listColumn: false,
@@ -461,10 +465,11 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
     refPrefix: 'PO',
     titleField: 'item',
     fields: [
-      f('vendor', 'Vendor', 'text', {
+      f('vendor', 'Vendor', 'select', {
         required: true,
         listColumn: true,
         sortOrder: 10,
+        optionsFrom: 'vendor_master',
       }),
       f('item', 'Item', 'text', {
         required: true,
@@ -559,6 +564,48 @@ f('serviceLine', 'Service line', 'select', {
   },
 
   {
+    // SOP/PROC/CBG/001 Addendum A: Raise PO sits between Technical &
+    // commercial evaluation and the Expediting log. A PO is created from the
+    // approved TBA + CC: the vertical is mandatory and one vertical per PO,
+    // Capex needs the project WBS and asset / equipment tag, Opex needs the
+    // cost centre and expense head, a budget check runs, approval follows the
+    // matrix, then the PO is released and locked (change route = amendment).
+    key: 'raise_po',
+    label: 'Raise PO',
+    description:
+      'PO creation from an approved TBA + CC (SOP/PROC/CBG/001). Mandatory Capex / Opex vertical, one per PO: Capex carries the project WBS and asset tag, Opex the cost centre and expense head. Budget check, matrix approval, release and lock.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'cart',
+    refPrefix: 'CPX',
+    titleField: 'poNo',
+    fields: [
+      f('poNo', 'PO no', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('tbaRef', 'TBA reference', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('ccRef', 'CC reference', 'text', { listColumn: true, sortOrder: 21 }),
+      f('vendor', 'Vendor', 'select', { required: true, listColumn: true, sortOrder: 22, optionsFrom: 'vendor_master' }),
+      f('vertical', 'Vertical', 'select', {
+        options: ['Capex', 'Opex'],
+        required: true, listColumn: true, sortOrder: 30,
+      }),
+      f('wbsCode', 'Project WBS (Capex)', 'text', { listColumn: false, sortOrder: 40 }),
+      f('assetTag', 'Asset / equipment tag (Capex)', 'text', { listColumn: false, sortOrder: 41 }),
+      f('costCentre', 'Cost centre (Opex)', 'text', { listColumn: false, sortOrder: 42 }),
+      f('expenseHead', 'Expense head (Opex)', 'text', { listColumn: false, sortOrder: 43 }),
+      f('value', 'PO value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 50 }),
+      f('budgetChecked', 'Budget check', 'select', {
+        options: ['Within budget', 'Over budget — escalated', 'Not applicable'],
+        required: true, defaultValue: 'Within budget', listColumn: true, sortOrder: 60,
+      }),
+      f('promised', 'Promised delivery', 'date', { listColumn: true, sortOrder: 70 }),
+      f('status', 'Status', 'status', {
+        options: ['Draft', 'Under approval', 'Approved', 'Released', 'Locked', 'Closed', 'Rejected'],
+        required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+    ],
+  },
+
+  {
     key: 'expediting_logs',
     label: 'Expediting log',
     description: 'Vendor promise vs actual delivery, with delay, action and escalation, tracked against the PO until the goods land.',
@@ -582,7 +629,7 @@ f('serviceLine', 'Service line', 'select', {
         sortOrder: 11,
       }),
       f('item', 'Item', 'text', { required: true, listColumn: true, sortOrder: 20 }),
-      f('vendor', 'Vendor', 'text', { listColumn: true, sortOrder: 30 }),
+      f('vendor', 'Vendor', 'select', { listColumn: true, sortOrder: 30, optionsFrom: 'vendor_master' }),
       f('transporter', 'Transporter', 'text', { listColumn: false, sortOrder: 41 }),
       f('lrNo', 'LR / e-way bill no', 'text', { listColumn: false, sortOrder: 42 }),
       f('promisedDate', 'Promised delivery', 'date', { listColumn: true, sortOrder: 40 }),
@@ -601,9 +648,46 @@ f('serviceLine', 'Service line', 'select', {
   },
 
   {
+    // CR-27: the procurement plan. Each line back-calculates the PO issue
+    // date from the required-on-site (PERT) date minus manufacturing,
+    // inspection and transit lead times, so a PO that should be placed now
+    // reads red instead of discovered late on site.
+    key: 'procurement_plan',
+    label: 'Procurement plan',
+    description:
+      'PO back-calculation: required-on-site date per line, lead times, and the derived PO issue date. Overdue lines flag in the procurement plan screen.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'calendar',
+    refPrefix: 'PLN',
+    titleField: 'item',
+    fields: [
+      f('item', 'Item', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('boqRef', 'BOQ ref', 'text', { listColumn: true, sortOrder: 20 }),
+      f('serviceLine', 'Service line', 'select', {
+        options: ['EPC', 'PMC', 'EPTP', 'O&M'],
+        defaultValue: 'EPC', listColumn: true, sortOrder: 30,
+      }),
+      f('requiredOnSite', 'Required on site', 'date', { required: true, listColumn: true, sortOrder: 40 }),
+      f('manufacturingDays', 'Manufacturing (days)', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 50 }),
+      f('inspectionDays', 'Inspection (days)', 'number', { align: 'right', min: 0, listColumn: false, sortOrder: 60 }),
+      f('transitDays', 'Transit (days)', 'number', { align: 'right', min: 0, listColumn: false, sortOrder: 70 }),
+      f('value', 'Value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 80 }),
+      f('vendor', 'Vendor', 'select', {
+        optionsFrom: 'vendor_master',
+        listColumn: true, sortOrder: 90,
+      }),
+      f('status', 'Status', 'status', {
+        options: ['Planned', 'PO issued', 'In transit', 'Received'],
+        required: true, defaultValue: 'Planned', align: 'right', listColumn: true, sortOrder: 100,
+      }),
+    ],
+  },
+  {
     key: 'vendor_master',
     label: 'Vendor master',
-    description: 'Supplier register: category, performance rating and financial terms, referenced by POs, GRNs and evaluations.',
+    description:
+      'Supplier register (SOP/PROC/CBG/001 Addendum A): identity, GST and statutory registration, bank details, documents and approval status. GSTIN and bank are verified by Finance; the Procurement Head approves; a bank change needs a Finance call-back. Supports RFQ and PO; GRN data feeds Vendor performance.',
     permissionModule: 'procurement',
     suite: 'epc',
     icon: 'users',
@@ -617,15 +701,45 @@ f('serviceLine', 'Service line', 'select', {
       }),
       f('contact', 'Contact', 'text', { listColumn: true, sortOrder: 30 }),
       f('rating', 'Performance rating', 'select', {
-        options: ['A', 'B', 'C', 'D'],
-        defaultValue: 'B', listColumn: true, sortOrder: 40,
+        options: ['Excellent', 'Good', 'Average', 'Poor', 'Critical'],
+        defaultValue: 'Good', listColumn: true, sortOrder: 40,
       }),
       f('openPoValue', 'Open PO value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 50 }),
       f('onTimePct', 'On-time delivery %', 'percent', { align: 'right', listColumn: true, sortOrder: 60 }),
-      f('remark', 'Remark', 'text', { listColumn: false, sortOrder: 70 }),
+      // ── SOP Addendum A: GST fields, Finance-verified ─────────────────
+      f('gstin', 'GSTIN', 'text', { required: true, listColumn: true, sortOrder: 70 }),
+      f('gstRegType', 'GST registration type', 'select', {
+        options: ['Regular', 'Composition', ' Casual taxable', 'Not registered'],
+        listColumn: true, sortOrder: 71,
+      }),
+      f('gstStateCode', 'GST state code', 'text', { listColumn: false, sortOrder: 72 }),
+      f('gstCertificate', 'GST certificate', 'file', { listColumn: false, sortOrder: 73 }),
+      f('gstValidFrom', 'GST valid from', 'date', { listColumn: false, sortOrder: 74 }),
+      // ── Tax and registration ──────────────────────────────────────────
+      f('pan', 'PAN', 'text', { listColumn: false, sortOrder: 75 }),
+      f('msme', 'MSME / Udyam number', 'text', { listColumn: false, sortOrder: 76 }),
+      f('msmeCategory', 'MSME category', 'select', {
+        options: ['Micro', 'Small', 'Medium', 'Not applicable'],
+        listColumn: false, sortOrder: 77,
+      }),
+      // ── SOP Addendum A: bank details, Finance-verified ────────────────
+      f('bankAccountName', 'Account holder name', 'text', { required: true, listColumn: false, sortOrder: 78 }),
+      f('bankName', 'Bank', 'text', { listColumn: false, sortOrder: 79 }),
+      f('bankBranch', 'Branch', 'text', { listColumn: false, sortOrder: 80 }),
+      f('bankAccountNo', 'Account number', 'text', { required: true, listColumn: false, sortOrder: 81 }),
+      f('ifsc', 'IFSC', 'text', { required: true, listColumn: false, sortOrder: 82 }),
+      f('accountType', 'Account type', 'select', {
+        options: ['Current', 'Savings'],
+        defaultValue: 'Current', listColumn: false, sortOrder: 83,
+      }),
+      f('cancelledCheque', 'Cancelled cheque', 'file', { listColumn: false, sortOrder: 84 }),
+      f('remark', 'Remark', 'text', { listColumn: false, sortOrder: 85 }),
+      // SOP status flow: Draft -> Finance verified (GSTIN and bank) ->
+      // Procurement Head approved -> Active. Blacklist sits outside the
+      // approval ladder.
       f('status', 'Status', 'status', {
-        options: ['Active', 'Blacklisted', 'Probation'],
-        required: true, defaultValue: 'Active', align: 'right', listColumn: true, sortOrder: 80,
+        options: ['Draft', 'Finance verified', 'Procurement Head approved', 'Active', 'Blacklisted'],
+        required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 90,
       }),
     ],
   },
@@ -634,25 +748,41 @@ f('serviceLine', 'Service line', 'select', {
     key: 'vendor_performance',
     label: 'Vendor performance',
     description:
-      'Manual or auto-computed vendor score: on-time delivery, quality rejection rate, responsiveness and overall grade. The auto-score endpoint fills this from GRN and PO data; a manual row records a PM or procurement review.',
+      'Weighted vendor scorecard on the 12 agreed SOP/PROC/CBG/001 parameters, scored monthly or quarterly. Eight carry weights totalling 100%; four are tracked indicators. Auto-fed from PO, GRN, expediting and payment data; a manual row records a review. Rating bands: 90 Excellent (preferred), 80 Good (approved), 70 Average (improve), 60 Poor (corrective action), <60 Critical (review / replacement).',
     permissionModule: 'procurement',
     suite: 'epc',
     icon: 'gauge',
     refPrefix: 'VPS',
     titleField: 'vendor',
     fields: [
-      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('vendor', 'Vendor', 'select', { required: true, listColumn: true, sortOrder: 10, optionsFrom: 'vendor_master' }),
       f('period', 'Review period', 'text', { listColumn: true, sortOrder: 20 }),
-      f('onTimeDeliveryPct', 'On-time delivery %', 'percent', { align: 'right', min: 0, max: 100, listColumn: true, sortOrder: 30 }),
-      f('qualityRejectionPct', 'Quality rejection %', 'percent', { align: 'right', min: 0, max: 100, listColumn: true, sortOrder: 40 }),
-      f('responsivenessScore', 'Responsiveness score (1-5)', 'number', { align: 'right', min: 1, max: 5, listColumn: true, sortOrder: 50 }),
+      // ── Weighted parameters (weights in %; score 0-100 per parameter) ─
+      f('qualityScore', 'Quality — defect rate %', 'percent', { align: 'right', min: 0, max: 100, listColumn: false, sortOrder: 30 }),
+      f('onTimeDeliveryPct', 'On-time delivery %', 'percent', { align: 'right', min: 0, max: 100, listColumn: true, sortOrder: 31 }),
+      f('costCompetitiveness', 'Cost competitiveness — variance %', 'percent', { align: 'right', listColumn: false, sortOrder: 32 }),
+      f('orderFulfilment', 'Order fulfilment rate %', 'percent', { align: 'right', min: 0, max: 100, listColumn: false, sortOrder: 33 }),
+      f('responsiveness', 'Responsiveness — avg response', 'number', { align: 'right', listColumn: false, sortOrder: 34 }),
+      f('complianceScore', 'Compliance score %', 'percent', { align: 'right', min: 0, max: 100, listColumn: false, sortOrder: 35 }),
+      f('servicePerformance', 'Service — SLA adherence %', 'percent', { align: 'right', min: 0, max: 100, listColumn: false, sortOrder: 36 }),
+      f('documentationAccuracy', 'Documentation error rate %', 'percent', { align: 'right', min: 0, max: 100, listColumn: false, sortOrder: 37 }),
+      // ── Tracked indicators (no weight) ────────────────────────────────
+      f('leadTimeDays', 'Lead time — avg days', 'number', { align: 'right', listColumn: false, sortOrder: 40 }),
+      f('urgentFulfilmentPct', 'Urgent order fulfilment %', 'percent', { align: 'right', min: 0, max: 100, listColumn: false, sortOrder: 41 }),
+      f('paymentTerms', 'Payment / commercial benefit', 'text', { listColumn: false, sortOrder: 42 }),
+      f('riskScore', 'Risk and business continuity', 'text', { listColumn: false, sortOrder: 43 }),
+      // ── Outcome ───────────────────────────────────────────────────────
       f('overallScore', 'Overall score (0-100)', 'number', { align: 'right', min: 0, max: 100, listColumn: true, sortOrder: 60 }),
-      f('grade', 'Grade', 'select', {
-        options: ['A', 'B', 'C', 'D'],
-        defaultValue: 'B', listColumn: true, sortOrder: 70,
+      f('grade', 'Rating band', 'select', {
+        options: ['Excellent', 'Good', 'Average', 'Poor', 'Critical'],
+        defaultValue: 'Good', listColumn: true, sortOrder: 70,
+      }),
+      f('classification', 'Classification', 'select', {
+        options: ['Preferred vendor', 'Approved vendor', 'Improvement required', 'Corrective action required', 'Review / replacement'],
+        listColumn: false, sortOrder: 75,
       }),
       f('source', 'Source', 'select', {
-        options: ['Auto (GRN/PO data)', 'Manual review'],
+        options: ['Auto (PO/GRN/expediting/payment)', 'Manual review'],
         defaultValue: 'Manual review', listColumn: true, sortOrder: 80,
       }),
       f('reviewedBy', 'Reviewed by', 'text', { listColumn: true, sortOrder: 90 }),
@@ -836,9 +966,13 @@ f('serviceLine', 'Service line', 'select', {
       f('hoursLost', 'Hours lost', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 80 }),
       f('reason', 'Reason', 'textarea', { listColumn: false, sortOrder: 90 }),
       f('images', 'Site images', 'file', { listColumn: false, sortOrder: 95 }),
+      // A DSR is a record of the day, not a request. The person who logs it
+      // submits it — no approval chain runs on it, so a new entry lands
+      // "Submitted", not "Draft". Draft stays as an option for a report the
+      // site engineer has not finished yet; everything else is the same.
       f('status', 'Status', 'status', {
         options: ['Draft', 'Submitted', 'Verified', 'Query raised', 'Reversed'],
-        required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 100,
+        required: true, defaultValue: 'Submitted', align: 'right', listColumn: true, sortOrder: 100,
       }),
     ],
   },
@@ -1084,7 +1218,12 @@ f('serviceLine', 'Service line', 'select', {
     refPrefix: 'GRN',
     titleField: 'item',
     fields: [
-      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      // The vendor list follows the Vendor master live: add a vendor under
+      // Procurement and it appears here on the next load, no re-seeding.
+      f('vendor', 'Vendor', 'select', {
+        required: true, listColumn: true, sortOrder: 10,
+        optionsFrom: 'vendor_master',
+      }),
       // CR-29: service line the receipt belongs to.
       f('serviceLine', 'Service line', 'select', {
         options: ['EPC', 'PMC', 'EPTP', 'O&M'],
@@ -1973,6 +2112,13 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: false,
         sortOrder: 80,
       }),
+      // Client batch (item 7): the scope of work is captured at onboarding,
+      // not only the services a client picked. It flows onto the auto-created
+      // project so a planner sees what was bought without opening the CRM.
+      f('scopeOfWork', 'Scope of work', 'textarea', {
+        listColumn: false,
+        sortOrder: 85,
+      }),
       f('onboardingPayment', 'Onboarding payment received', 'boolean', {
         listColumn: true,
         sortOrder: 90,
@@ -2026,7 +2172,7 @@ f('serviceLine', 'Service line', 'select', {
     titleField: 'poRef',
     fields: [
       f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
-      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 11 }),
+      f('vendor', 'Vendor', 'select', { required: true, listColumn: true, sortOrder: 11, optionsFrom: 'vendor_master' }),
       f('amount', 'Amount (₹L)', 'currency', { required: true, align: 'right', listColumn: true, sortOrder: 20 }),
       f('basis', 'Release basis', 'select', {
         options: ['GRN verified', 'Work verified', 'Advance'],
@@ -2052,7 +2198,7 @@ f('serviceLine', 'Service line', 'select', {
     titleField: 'poRef',
     fields: [
       f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
-      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 11 }),
+      f('vendor', 'Vendor', 'select', { required: true, listColumn: true, sortOrder: 11, optionsFrom: 'vendor_master' }),
       f('amount', 'Amount (₹L)', 'currency', { required: true, align: 'right', listColumn: true, sortOrder: 20 }),
       f('bankGuarantee', 'Bank guarantee checked', 'select', {
         options: ['Yes', 'No'],
@@ -2065,31 +2211,9 @@ f('serviceLine', 'Service line', 'select', {
     ],
   },
 
-  {
-    key: 'dispatch_clearances',
-    label: 'Pre-dispatch inspection',
-    description:
-      'Goods leave the vendor only after QA/QC inspection at the vendor works, PM approval and dispatch clearance (MDDC). Feeds the expediting logistics tail.',
-    permissionModule: 'procurement',
-    suite: 'epc',
-    icon: 'truck',
-    refPrefix: 'MDDC',
-    titleField: 'poRef',
-    fields: [
-      f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
-      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 11 }),
-      f('inspection', 'Inspection outcome', 'select', {
-        options: ['Cleared', 'Cleared with NCR', 'Held'],
-        required: true, defaultValue: 'Cleared', listColumn: true, sortOrder: 20,
-      }),
-      f('transporter', 'Transporter', 'text', { listColumn: true, sortOrder: 30 }),
-      f('mddcNo', 'Dispatch clearance no', 'text', { listColumn: true, sortOrder: 40 }),
-      f('status', 'Status', 'status', {
-        options: ['Raised', 'Inspected', 'Approved', 'Dispatched', 'Closed'],
-        required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 50,
-      }),
-    ],
-  },
+  // SOP/PROC/CBG/001 Addendum A: pre-dispatch inspection (dispatch_clearances)
+  // was a vendor-side activity and was deleted from the buyer portal. Seed-sync
+  // prunes the orphaned register path on boot; existing rows stay as history.
 
   {
     // CR-25: a post-onboarding change to a project's service lines.

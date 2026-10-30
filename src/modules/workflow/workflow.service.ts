@@ -9,7 +9,8 @@ import { notify } from '../notifications/notification.service.js';
 import { User } from '../admin/user.model.js';
 import { ProjectTeam } from '../project/project-team.model.js';
 import { Project } from '../project/project.model.js';
-import { DataRecord } from '../records/record.model.js';
+import { DataRecord, type IRecord } from '../records/record.model.js';
+import { RecordType, type IRecordType } from '../records/record-type.model.js';
 import type { Priority } from './approval-instance.model.js';
 import { activateProject } from '../project/project-activation.service.js';
 import { CLIENT_ROLES, ensureClientLogRow, recordClientDecision } from './client-approval.service.js';
@@ -136,35 +137,13 @@ export async function start(input: StartInput): Promise<{
     requestedByEmail: input.requestedByEmail,
   });
 
-  // Auto-advance: when the creator already owns step 1's role, their act of
-  // submitting the document satisfies that step. The chain moves on to step 2
-  // instead of parking at the creator's own step waiting for a self-approval.
-  // This is what makes a site engineer's BOQ land with commercial immediately.
+  // Auto-advance: when the creator already owns the parked step's role, their
+  // act of submitting the document satisfies that step. The chain moves on to
+  // the next step instead of parking at the creator's own step waiting for a
+  // self-approval. This is what makes a site engineer's BOQ land with
+  // commercial immediately.
   const creator = await User.findById(input.requestedBy).select('roleName name').exec();
-  const firstStep = steps[0];
-  if (firstStep && creator && creator.roleName === firstStep.role) {
-    instance.actions.push({
-      stepOrder: firstStep.order,
-      role: firstStep.role,
-      actorId: instance.requestedBy,
-      actorEmail: input.requestedByEmail,
-      actorName: creator.name ?? '',
-      action: 'approved',
-      remark: 'Auto-approved on submission — the creator owns this step.',
-      at: new Date(),
-    });
-
-    const second = steps[1];
-    if (second) {
-      instance.currentStep = second.order;
-    } else {
-      // A single-step chain the creator owns is fully approved by the
-      // submission itself.
-      instance.status = 'approved';
-      instance.completedAt = new Date();
-    }
-    await instance.save();
-  }
+  await skipCreatorOwnedStep(instance, steps, input.requestedBy, input.requestedByEmail);
 
   // CR-05: a drawing/document release opens its transmittal row so the
   // transmittal log (sent on, due back, response, received on) updates
@@ -221,6 +200,50 @@ export async function start(input: StartInput): Promise<{
     status: instance.status,
     totalSteps: steps.length,
   };
+}
+
+/**
+ * Skips the parked step when it is owned by the user who just (re)submitted.
+ *
+ * Submitting a document is itself the creator's approval of a step they own.
+ * Both start() and resubmit() call this: an initial submission advances past
+ * the creator's own step 1, and a resubmission after a return advances past
+ * it too. Without the second call a returned BOQ would park on the creator's
+ * step with an approve button on their own request.
+ */
+async function skipCreatorOwnedStep(
+  instance: IApprovalInstance,
+  steps: IWorkflowStep[],
+  resubmitterId: string,
+  resubmitterEmail: string,
+): Promise<void> {
+  const parked = steps.find((s) => s.order === instance.currentStep);
+  if (!parked) return;
+  const user = await User.findById(resubmitterId).select('roleName name').exec();
+  if (!user || user.roleName !== parked.role) return;
+
+  instance.actions.push({
+    stepOrder: parked.order,
+    role: parked.role,
+    actorId: new Types.ObjectId(resubmitterId),
+    actorEmail: resubmitterEmail,
+    actorName: user.name ?? '',
+    action: 'approved',
+    remark: 'Auto-approved on resubmission — the creator owns this step.',
+    at: new Date(),
+  });
+
+  const next = steps.find((s) => s.order > parked.order);
+  if (next) {
+    instance.currentStep = next.order;
+  } else {
+    // A single-step chain the creator owns is fully approved by the
+    // submission itself.
+    instance.status = 'approved';
+    instance.completedAt = new Date();
+    await syncRecordStatus(instance, 'approved');
+  }
+  await instance.save();
 }
 
 /** True when the given instance has reached its final step. */
@@ -331,7 +354,11 @@ export async function act(input: ActInput): Promise<{
     }
   }
 
-  if (step.role !== input.actorRole) {
+  // Platform roles (superadmin, ceo) may act on any step: they are the
+  // directors who intervene, so the role match is relaxed for them. A regular
+  // user must own the step's role exactly.
+  const isPlatformRole = input.actorRole === 'superadmin' || input.actorRole === 'ceo';
+  if (!isPlatformRole && step.role !== input.actorRole) {
     throw errors.forbidden(
       `This step requires the role ${step.role}. You are ${input.actorRole}.`,
     );
@@ -340,7 +367,6 @@ export async function act(input: ActInput): Promise<{
   // Gate 6: team membership. A role match alone is not enough — the approver
   // must be on this project's team for that role. Platform roles (superadmin,
   // ceo) skip the check so a director can always intervene.
-  const isPlatformRole = input.actorRole === 'superadmin' || input.actorRole === 'ceo';
   if (!isPlatformRole && !input.teamMember) {
     throw errors.forbidden(
       `You are not on the team for this project. Ask the project owner to add you before acting.`,
@@ -580,6 +606,25 @@ export async function act(input: ActInput): Promise<{
   // Notify the requester of the decision. The approver's note (remark) is the
   // payload; the notification is a separate, write-once record so the queue
   // and the trail stay decoupled. Never throws into the act path.
+  // Every decision also says WHERE the chain is now, so the bell reads like
+  // a status line, not just an event.
+  const closedStepName = step.name;
+  const whereNow =
+    mapped === 'approved' && !isLastRef(instance, steps)
+      ? (() => {
+          const next = steps.find((st) => st.order === instance.currentStep);
+          return next ? `Next: ${next.order} of ${steps.length} — ${next.name} (${next.role}).` : '';
+        })()
+      : mapped === 'rejected'
+        ? 'The chain has ended.'
+        : mapped === 'returned'
+          ? 'Waiting on you to fix and resubmit.'
+          : 'The chain has been approved in full.';
+  const requesterRemark =
+    `${input.actorName || input.actorEmail} ${mapped} step ${step.order} (${closedStepName}).` +
+    (input.remark?.trim() ? ` Note: "${input.remark.trim()}"` : '') +
+    ` ${whereNow}`;
+
   await notify({
     recipientId: String(instance.requestedBy),
     recipientEmail: instance.requestedByEmail,
@@ -589,8 +634,60 @@ export async function act(input: ActInput): Promise<{
     action: mapped,
     entity: instance.entity,
     entityId: instance.entityId,
-    remark: input.remark ?? '',
+    remark: requesterRemark,
   });
+
+  // Broadcast to every prior approver on this instance: who decided what,
+  // and where the chain sits now. They are watching the item move, so they
+  // get the same status line the requester does.
+  const seen = new Set<string>([String(instance.requestedBy), input.actorId]);
+  const priorActors = new Map<string, { name: string; email: string }>();
+  for (const a of instance.actions) {
+    const who = String(a.actorId);
+    if (seen.has(who)) continue;
+    seen.add(who);
+    if (a.actorEmail || a.actorName) {
+      priorActors.set(who, { name: a.actorName || '', email: a.actorEmail });
+    }
+  }
+  for (const [uid, who] of priorActors) {
+    await notify({
+      recipientId: uid,
+      recipientEmail: who.email,
+      actorId: input.actorId,
+      actorEmail: input.actorEmail,
+      actorName: input.actorName ?? '',
+      action: mapped,
+      entity: instance.entity,
+      entityId: instance.entityId,
+      remark: requesterRemark,
+    });
+  }
+
+  // The approver who now owns the parked step is told the item is with them.
+  if (instance.status === 'pending' && !isLastRef(instance, steps)) {
+    const next = steps.find((st) => st.order === instance.currentStep);
+    if (next) {
+      const owners = await User.find({ roleName: next.role, deletedAt: null })
+        .select('id name email')
+        .exec();
+      for (const owner of owners) {
+        await notify({
+          recipientId: String(owner.id),
+          recipientEmail: owner.email,
+          actorId: input.actorId,
+          actorEmail: input.actorEmail,
+          actorName: input.actorName ?? '',
+          action: 'forwarded',
+          entity: instance.entity,
+          entityId: instance.entityId,
+          remark:
+            `Step ${step.order} (${closedStepName}) decided: ${mapped} by ${input.actorName || input.actorEmail}.` +
+            ` Now waiting with you at step ${next.order} (${next.name}).`,
+        });
+      }
+    }
+  }
 
   return {
     id: String(instance._id),
@@ -902,8 +999,11 @@ export async function resubmit(input: ResubmitInput): Promise<{
     throw errors.notFound('The workflow for this approval no longer exists');
   }
 
-  const steps = applicableSteps(workflow.steps, instance.amount);
-  const first = steps.find((s) => s.order === 1);
+  // Live chain against the LIVE definition: the client-approvals switch and
+  // band edits made while the item sat returned are picked up on restart,
+  // the same as a fresh start.
+  const steps = await resolveSteps(workflow.steps, instance.amount, instance.projectId);
+  const first = steps[0];
 
   if (!first) {
     throw errors.conflict('No step applies to this amount; nothing to resubmit into');
@@ -928,8 +1028,24 @@ export async function resubmit(input: ResubmitInput): Promise<{
 
   await instance.save();
 
+  // The resubmitter's own step cannot own the restarted chain: their act of
+  // resubmitting satisfies it, exactly as the original submission did. A
+  // returned BOQ must land with commercial, not back on the site engineer's
+  // own step with an approve button on their own request.
+  await skipCreatorOwnedStep(
+    instance,
+    steps,
+    input.actorId,
+    input.actorEmail,
+  );
+
   // Confirm to the requester that the corrected version is back in the chain,
   // and that the next step is now waiting.
+  const parked = steps.find((s) => s.order === instance.currentStep);
+  const position =
+    instance.status === 'pending'
+      ? `Resubmitted. Now at step ${parked?.order ?? first.order} (${parked?.name ?? first.name}).`
+      : 'Resubmitted. Fully approved — no further step is owned by you.';
   await notify({
     recipientId: String(instance.requestedBy),
     recipientEmail: instance.requestedByEmail,
@@ -939,8 +1055,29 @@ export async function resubmit(input: ResubmitInput): Promise<{
     action: 'resubmitted',
     entity: instance.entity,
     entityId: instance.entityId,
-    remark: `Resubmitted. Now at step ${first.order} (${first.name}).`,
+    remark: position,
   });
+
+  // The approver who now owns the parked step is told where the item landed,
+  // so a resubmission does not sit silently in their queue.
+  if (instance.status === 'pending' && parked) {
+    const owners = await User.find({ roleName: parked.role, deletedAt: null })
+      .select('id name email')
+      .exec();
+    for (const owner of owners) {
+      await notify({
+        recipientId: String(owner.id),
+        recipientEmail: owner.email,
+        actorId: input.actorId,
+        actorEmail: input.actorEmail,
+        actorName: input.actorName,
+        action: 'resubmitted',
+        entity: instance.entity,
+        entityId: instance.entityId,
+        remark: `Resubmitted. Now waiting with you at step ${parked.order} (${parked.name}).`,
+      });
+    }
+  }
 
   return {
     id: String(instance._id),
@@ -948,6 +1085,229 @@ export async function resubmit(input: ResubmitInput): Promise<{
     currentStep: instance.currentStep,
     totalSteps: instance.totalSteps,
   };
+}
+
+/**
+ * The live approval state of one record, for a register's detail view.
+ *
+ * The register row only knows its own status word; this answers the full
+ * question a reader actually has: is a chain open on this record, where is
+ * it, who owns the step now, who is next, and what did the earlier steps
+ * decide. No chain on the record returns null, not an empty state.
+ */
+export async function recordApprovalState(
+  entity: string,
+  ref: string,
+): Promise<{
+  instanceId: string;
+  status: string;
+  awaitingUser: string | null;
+  currentStep: number;
+  totalSteps: number;
+  workflowKey: string;
+  workflowLabel: string;
+  amount: number;
+  chain: Array<{ order: number; name: string; role: string; state: 'done' | 'current' | 'pending' }>;
+  nextStep: { order: number; name: string; role: string } | null;
+  nextOwners: Array<{ name: string; email: string }>;
+  actions: Array<{
+    stepOrder: number;
+    role: string;
+    actorEmail: string;
+    actorName: string;
+    action: string;
+    remark: string;
+    at: Date;
+  }>;
+  /** The record this chain runs on: what the approval is actually about. */
+  record: {
+    ref: string;
+    projectId: string | null;
+    raisedByName: string;
+    raisedAt: Date | null;
+    fields: Array<{ label: string; value: string }>;
+  };
+} | null> {
+  const instance = await ApprovalInstance.findOne({
+    entity,
+    entityId: ref,
+    deletedAt: null,
+  })
+    .sort({ createdAt: -1 })
+    .exec();
+
+  if (!instance) return null;
+
+  const workflow = await Workflow.findOne({
+    key: instance.workflowKey,
+    deletedAt: null,
+  }).exec();
+
+  // What the approval is about: the underlying record's own fields, labelled
+  // by the register's field definitions so the reader does not need to know
+  // the raw keys.
+  const [record, recordType] = await Promise.all([
+    DataRecord.findOne({ typeKey: entity, ref, deletedAt: null }).select('data createdBy createdAt projectId').exec(),
+    import('../records/record-type.model.js')
+      .then((m) => m.RecordType.findOne({ key: entity, deletedAt: null }).select('fields').exec())
+      .catch(() => null),
+  ]);
+  const fieldDefs = recordType?.fields ?? [];
+  const recordView = {
+    ref,
+    projectId: record?.projectId ? String(record.projectId) : null,
+    raisedByName: record?.createdBy?.name ?? instance.requestedByEmail,
+    raisedAt: record?.createdAt ?? null,
+    fields: (record?.data ? Object.entries(record.data) : [])
+      .map(([k, v]) => ({
+        label: fieldDefs.find((f) => f.key === k)?.label ?? k,
+        value: v === null || v === undefined ? '' : String(v),
+      }))
+      .filter((f) => f.value !== ''),
+  };
+  const steps = workflow
+    ? await resolveSteps(workflow.steps, instance.amount, instance.projectId)
+    : [];
+  const current = steps.find((s) => s.order === instance.currentStep);
+  const next = steps.find((s) => s.order > instance.currentStep);
+
+  const nextOwners: Array<{ name: string; email: string }> = [];
+  if (instance.status === 'pending' && next) {
+    const owners = await User.find({ roleName: next.role, deletedAt: null })
+      .select('name email')
+      .exec();
+    for (const o of owners) nextOwners.push({ name: o.name ?? '', email: o.email });
+  }
+
+  return {
+    instanceId: String(instance._id),
+    status: instance.status,
+    awaitingUser: instance.awaitingUser ? String(instance.awaitingUser) : null,
+    currentStep: instance.currentStep,
+    totalSteps: instance.totalSteps,
+    workflowKey: instance.workflowKey,
+    workflowLabel: workflow?.label ?? instance.workflowKey,
+    amount: instance.amount,
+    record: recordView,
+    chain: steps.map((st) => ({
+      order: st.order,
+      name: st.name,
+      role: st.role,
+      state:
+        st.order < instance.currentStep
+          ? 'done'
+          : st.order === instance.currentStep
+            ? instance.status === 'pending'
+              ? 'current'
+              : 'done'
+            : 'pending',
+    })),
+    nextStep:
+      next && instance.status === 'pending'
+        ? { order: next.order, name: next.name, role: next.role }
+        : null,
+    nextOwners,
+    actions: instance.actions.map((a) => ({
+      stepOrder: a.stepOrder,
+      role: a.role,
+      actorEmail: a.actorEmail,
+      actorName: a.actorName,
+      action: a.action,
+      remark: a.remark,
+      at: a.at,
+    })),
+  };
+}
+
+/**
+ * Live chain position for a register's rows, one request.
+ *
+ * The register list shows a status word; the column behind this function
+ * answers "where is it right now" for every row at once. Returns, per ref,
+ * the newest instance's position: status, current step, the next step and
+ * who owns it. No instance on a ref means no entry, not a default.
+ */
+export async function recordApprovalStatesFor(
+  entity: string,
+  refs: string[],
+): Promise<
+  Record<
+    string,
+    {
+      status: string;
+      awaitingUser: boolean;
+      currentStep: number;
+      totalSteps: number;
+      nextStep: { order: number; name: string; role: string } | null;
+      nextOwners: string[];
+    }
+  >
+> {
+  if (refs.length === 0) return {};
+
+  const instances = await ApprovalInstance.find({
+    entity,
+    entityId: { $in: refs },
+    deletedAt: null,
+  })
+    .limit(500)
+    .exec();
+
+  // The newest instance per ref is the live one; older ones were resubmits.
+  const latest = new Map<string, (typeof instances)[number]>();
+  for (const inst of instances) {
+    const cur = latest.get(inst.entityId);
+    if (!cur || inst.updatedAt > cur.updatedAt) latest.set(inst.entityId, inst);
+  }
+
+  const keys = [...new Set([...latest.values()].map((i) => i.workflowKey))];
+  const workflows = await Workflow.find({ key: { $in: keys }, deletedAt: null })
+    .select('key steps label')
+    .exec();
+  const wfMap = new Map(workflows.map((w) => [w.key, w]));
+
+  const byRef: Record<string, {
+    status: string;
+    awaitingUser: boolean;
+    currentStep: number;
+    totalSteps: number;
+    nextStep: { order: number; name: string; role: string } | null;
+    nextOwners: string[];
+  }> = {};
+
+  const ownerRoles = new Set<string>();
+  for (const [ref, inst] of latest) {
+    const workflow = wfMap.get(inst.workflowKey);
+    const steps = workflow ? applicableSteps(workflow.steps, inst.amount) : [];
+    const pending = inst.status === 'pending';
+    const next = pending ? steps.find((s) => s.order > inst.currentStep) ?? null : null;
+    if (next) ownerRoles.add(next.role);
+    byRef[ref] = {
+      status: inst.status,
+      awaitingUser: !!inst.awaitingUser,
+      currentStep: inst.currentStep,
+      totalSteps: steps.length,
+      nextStep: next ? { order: next.order, name: next.name, role: next.role } : null,
+      nextOwners: [],
+    };
+  }
+
+  if (ownerRoles.size > 0) {
+    const owners = await User.find({ roleName: { $in: [...ownerRoles] }, deletedAt: null })
+      .select('roleName name')
+      .exec();
+    const ownersByRole = new Map<string, string[]>();
+    for (const o of owners) {
+      const list = ownersByRole.get(o.roleName) ?? [];
+      list.push(o.name ?? '');
+      ownersByRole.set(o.roleName, list);
+    }
+    for (const state of Object.values(byRef)) {
+      if (state.nextStep) state.nextOwners = ownersByRole.get(state.nextStep.role) ?? [];
+    }
+  }
+
+  return byRef;
 }
 
 /**
@@ -1044,6 +1404,42 @@ export async function queueFor(
 
   const result: unknown[] = [];
 
+  // What each item is: the underlying record's title (the register's
+  // titleField value, e.g. the BOQ item or PO item), so a card reads
+  // "VAP-0001 — Bharat Steel advance ₹4L" instead of just the ref code.
+  // One type fetch + one record fetch for the whole queue.
+  const entities = [...new Set(instances.map((i) => i.entity))];
+  const refsByEntity = new Map<string, Set<string>>();
+  for (const i of instances) {
+    const s = refsByEntity.get(i.entity) ?? new Set();
+    s.add(i.entityId);
+    refsByEntity.set(i.entity, s);
+  }
+  const typeDocs = await import('../records/record-type.model.js')
+    .then((m) => m.RecordType.find({ key: { $in: entities }, deletedAt: null }).select('key titleField').exec())
+    .catch(() => [] as import('../records/record-type.model.js').IRecordType[]);
+  const titleByType = new Map(typeDocs.map((t) => [t.key, t.titleField ?? '']));
+  const titleMap = new Map<string, string>();
+  for (const [entity, refs] of refsByEntity) {
+    const titleField = titleByType.get(entity) ?? '';
+    if (!titleField) continue;
+    const rows: IRecord[] = await DataRecord.find({
+      typeKey: entity,
+      ref: { $in: [...refs] },
+      deletedAt: null,
+    })
+      .select('ref data')
+      .limit(500)
+      .exec()
+      .catch(() => [] as IRecord[]);
+    for (const r of rows) {
+      const v = r.data?.[titleField];
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        titleMap.set(`${entity}:${r.ref}`, String(v).trim());
+      }
+    }
+  }
+
   for (const instance of instances) {
     const steps = workflowMap.get(instance.workflowKey);
     if (!steps) continue;
@@ -1052,7 +1448,10 @@ export async function queueFor(
     const step = applicable.find((s) => s.order === instance.currentStep);
     if (!step) continue;
 
-    if (step.role !== actorRole) continue;
+    // Regular users see only the steps their role owns. Platform roles
+    // (superadmin, ceo) see every pending item, because they may act on any
+    // step.
+    if (!skipTeamGate && step.role !== actorRole) continue;
 
     const projectId = instance.projectId ? String(instance.projectId) : '';
     if (!skipTeamGate && projectId && !teamRoles.has(`${projectId}:${step.role}`)) continue;
@@ -1061,6 +1460,9 @@ export async function queueFor(
       id: String(instance._id),
       entity: instance.entity,
       entityId: instance.entityId,
+      // The record's own title. Empty when the register has no titleField or
+      // the record no longer exists — the card falls back to the ref code.
+      title: titleMap.get(`${instance.entity}:${instance.entityId}`) ?? '',
       amount: instance.amount,
       // Pre-existing instances carry no priority. Fall back to Medium so the
       // queue column never renders blank; the UI applies the same default.
@@ -1211,7 +1613,7 @@ async function syncRecordStatus(
     'po_amendments',
     'vendor_payments',
     'advance_payments',
-    'dispatch_clearances',
+    'raise_po',
   ]);
   if (!CHAIN_TYPES.has(instance.entity)) return;
 
@@ -1222,7 +1624,7 @@ async function syncRecordStatus(
     instance.entity === 'po_amendments' ||
     instance.entity === 'vendor_payments' ||
     instance.entity === 'advance_payments' ||
-    instance.entity === 'dispatch_clearances';
+    instance.entity === 'raise_po';
   const pendingWord = isCr30 ? 'Under approval' : 'Pending approval';
   const statusMap: Record<string, string> = {
     approved: 'Approved',

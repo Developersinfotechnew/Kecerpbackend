@@ -3,6 +3,7 @@ import { Types } from 'mongoose';
 import { DataRecord } from '../records/record.model.js';
 import { ApprovalInstance } from '../workflow/approval-instance.model.js';
 import { IProject, Project } from './project.model.js';
+import { computeProjectEvm } from './project.service.js';
 
 /**
  * Portfolio MIS for leadership (PMO / CEO dashboard).
@@ -256,6 +257,10 @@ export async function computeMis(projectIds: string[]): Promise<MisResult> {
     }).select('data projectId').exec(),
   ]);
 
+  // Client batch, items 1 + 5: SPI / CPI / progress come from the live
+  // work_packages EVM, not the stored defaults. No activity = zero.
+  const evm = await computeProjectEvm(oids.map((id) => String(id)));
+
   const faByProject = new Map<string, { total: number; count: number }>();
   for (const fa of faRows) {
     const pid = fa.projectId ? String(fa.projectId) : 'global';
@@ -276,9 +281,9 @@ export async function computeMis(projectIds: string[]): Promise<MisResult> {
       pm: p.pm,
       status: p.status,
       health: p.health,
-      progress: p.progress,
-      spi: p.spi,
-      cpi: p.cpi,
+      progress: evm.get(pid)?.progress ?? 0,
+      spi: evm.get(pid)?.spi ?? 0,
+      cpi: evm.get(pid)?.cpi ?? 0,
       eac: p.eac,
       budget: p.budget,
       openNcrs: ncrMap.get(pid) ?? 0,

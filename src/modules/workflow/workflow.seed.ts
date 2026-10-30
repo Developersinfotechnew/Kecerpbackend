@@ -27,11 +27,13 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
   {
     key: 'project_creation',
     label: 'Project creation',
-    description: 'A new project enters the system. PM/P MO signs off before it is active.',
+    description:
+      'A new project enters the system. PM/PMO review, then management sign-off, then CEO approval before it is active (admin creation, client-confirmed).',
     entity: 'project_creation',
     steps: [
       { order: 1, name: 'PM / PMO review', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Authorized management sign-off', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'CEO approval', role: 'ceo', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -76,14 +78,22 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     ],
   },
 
+  // SOP/PROC/CBG/001 Addendum A: the pre-dispatch module was deleted from the
+  // buyer portal (a vendor-side activity), so its chain went with it.
+
+  // SOP/PROC/CBG/001 Addendum A: Raise PO. A PO raised from an approved TBA +
+  // CC walks the matrix: commercial/finance checks the budget and vertical,
+  // PMD sanctions up to 100L, CEO above — the same band split as vendor
+  // payment releases.
   {
-    key: 'dispatch_clearance',
-    label: 'Pre-dispatch inspection',
-    description: 'QA/QC inspection at the vendor works, then PM approval to dispatch clearance (MDDC).',
-    entity: 'dispatch_clearances',
+    key: 'raise_po',
+    label: 'Raise PO',
+    description: 'PO from an approved TBA + CC: commercial budget/vertical check, then PMD or CEO sanction by the amount band.',
+    entity: 'raise_po',
     steps: [
-      { order: 1, name: 'QA/QC inspection at vendor works', role: 'compliance', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 2, name: 'PM approval', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 1, name: 'Commercial / Finance budget and vertical check', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'PMC PMD sanction (≤ 100L)', role: 'pmcdirector', minAmount: 0, maxAmount: 10_000_000, parallel: false },
+      { order: 3, name: 'CEO sanction (> 100L)', role: 'ceo', minAmount: 10_000_001, maxAmount: 0, parallel: false },
     ],
   },
 

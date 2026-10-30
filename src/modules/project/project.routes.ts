@@ -6,7 +6,7 @@ import { authenticate } from '../admin/auth.middleware.js';
 import { requirePerm, requireRole, scopeProjects } from '../admin/authz.middleware.js';
 import { Project, STAGES, type Stage } from './project.model.js';
 import { ProjectTeam } from './project-team.model.js';
-import { createProjectWithStages, serializeProject, startProjectCreationChain } from './project.service.js';
+import { computeProjectEvm, createProjectWithStages, serializeProject, startProjectCreationChain } from './project.service.js';
 import { computeMis } from './portfolio-mis.service.js';
 import { Client } from '../admin/client.model.js';
 import { User } from '../admin/user.model.js';
@@ -216,6 +216,20 @@ projectRouter.get(
       }
     }
 
+    // Client batch, items 1 + 5: SPI, CPI and physical progress are read live
+    // from each project's work_packages register, not the stored defaults.
+    // No work-package rows = all zero, which is what a project with no
+    // activity must show.
+    const evm = await computeProjectEvm(rows.map((p) => String(p._id)));
+    for (const p of rows) {
+      const c = evm.get(String(p._id));
+      if (c) {
+        (p as { spi: number }).spi = c.spi;
+        (p as { cpi: number }).cpi = c.cpi;
+        (p as { progress: number }).progress = c.progress;
+      }
+    }
+
     res.json({
       ok: true,
       data: rows.map((p) =>
@@ -254,6 +268,7 @@ projectRouter.post(
       contractNo?: string;
       currency?: string;
       projectType?: string;
+        scope?: string;
       targetMargin?: number;
       contractValue?: number;
       budget?: number;
@@ -283,6 +298,7 @@ projectRouter.post(
         currency: body.currency,
         projectType: body.projectType,
         targetMargin: body.targetMargin,
+        scope: body.scope,
         contractValue: body.contractValue,
         budget: body.budget,
         baselineStart: body.baselineStart,
@@ -346,6 +362,8 @@ projectRouter.patch(
       health?: 'green' | 'amber' | 'red';
       /** CR-04: per-project client approval switch. */
       clientApprovalsEnabled?: boolean;
+      /** Client batch, item 6: the scope of the project. */
+      scope?: string;
     };
 
     if (body.name !== undefined) {
@@ -383,6 +401,9 @@ projectRouter.patch(
     }
     if (body.clientApprovalsEnabled !== undefined) {
       project.clientApprovalsEnabled = Boolean(body.clientApprovalsEnabled);
+    }
+    if (body.scope !== undefined) {
+      project.scope = body.scope;
     }
 
     await project.save();

@@ -111,6 +111,10 @@ export async function createProjectFromOnboarding(params: {
         clientId,
         capacityTpd: Number(d.plantCapacity) || 0,
         contractValue: Number(d.contractValue) || 0,
+        // Client batch (item 7): the scope of work is captured at onboarding,
+        // not just the service lines a client selected. It flows onto the
+        // auto-created project so a planner sees what was bought.
+        scope: String(d.scopeOfWork ?? '').trim(),
         startDate: null,
         endDate: null,
         enabledStages,

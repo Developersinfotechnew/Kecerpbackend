@@ -51,10 +51,15 @@ adminRouter.patch(
  * permission catalogue and probe for weak roles.
  */
 adminRouter.get('/permissions', requirePerm('admin:view'), asyncHandler(async (_req, res) => {
-  const { MODULES, ACTIONS, PERMISSIONS } = await import('./permissions.js');
+  const { MODULES, ACTIONS, PERMISSIONS, MODULE_SUITE } = await import('./permissions.js');
+  // Title-cased labels for the module keys; the access dialogs render these
+  // when a module has no nav row to borrow a label from.
+  const moduleLabels = Object.fromEntries(
+    MODULES.map((m) => [m, m.charAt(0).toUpperCase() + m.slice(1)]),
+  );
   res.json({
     ok: true,
-    data: { modules: MODULES, actions: ACTIONS, permissions: PERMISSIONS },
+    data: { modules: MODULES, actions: ACTIONS, permissions: PERMISSIONS, moduleSuite: MODULE_SUITE, moduleLabels },
   });
 }));
 

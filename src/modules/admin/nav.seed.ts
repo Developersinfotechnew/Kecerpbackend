@@ -357,6 +357,18 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 205,
   },
   {
+    // CR-27: the procurement plan, with live PO back-calculation.
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/epc/procure-plan',
+    label: 'Procurement plan',
+    icon: 'calendar',
+    description: 'PO back-calc from required-on-site dates: issue-by per line, overdue flagged.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 206,
+  },
+  {
     suite: 'epc',
     group: 'Commercial',
     path: '/registers/rfq_registers',
@@ -379,6 +391,20 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 212,
   },
   {
+    // SOP/PROC/CBG/001 Addendum A: Raise PO sits between the technical &
+    // commercial evaluation and the expediting log. The PO is created from the
+    // approved TBA + CC with a mandatory Capex / Opex vertical.
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/registers/raise_po',
+    label: 'Raise PO',
+    icon: 'cart',
+    description: 'PO from an approved TBA + CC: Capex / Opex vertical, budget check, matrix approval, then release and lock.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 213,
+  },
+  {
     suite: 'epc',
     group: 'Commercial',
     path: '/registers/expediting_logs',
@@ -387,7 +413,7 @@ export const NAV_SEED: NavSeed[] = [
     description: 'Vendor promise vs actual delivery, delays and escalation.',
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
-    sortOrder: 213,
+    sortOrder: 214,
   },
   {
     // CR-30: the four missing procurement flows, each its own register so the
@@ -400,7 +426,7 @@ export const NAV_SEED: NavSeed[] = [
     description: 'Amendment to a placed PO, re-sanctioned by the original approver.',
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
-    sortOrder: 214,
+    sortOrder: 215,
   },
   {
     suite: 'epc',
@@ -411,7 +437,7 @@ export const NAV_SEED: NavSeed[] = [
     description: 'Release a vendor payment: GRN/work verified, commercial clears, PMD or CEO by band.',
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
-    sortOrder: 215,
+    sortOrder: 216,
   },
   {
     suite: 'epc',
@@ -422,29 +448,21 @@ export const NAV_SEED: NavSeed[] = [
     description: 'Advance before delivery; bank guarantee checked, CEO sanctions.',
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
-    sortOrder: 216,
-  },
-  {
-    suite: 'epc',
-    group: 'Commercial',
-    path: '/registers/dispatch_clearances',
-    label: 'Pre-dispatch inspection',
-    icon: 'truck',
-    description: 'QA/QC inspection at vendor works, PM approval, dispatch clearance (MDDC).',
-    requiredPermission: 'procurement:view',
-    modules: ['procurement'],
     sortOrder: 217,
   },
+  // SOP/PROC/CBG/001 Addendum A: pre-dispatch inspection is a vendor-side
+  // activity and was removed from the buyer portal, so its nav row went too.
   {
     suite: 'epc',
     group: 'Commercial',
     path: '/registers/vendor_master',
     label: 'Vendor master',
     icon: 'users',
-    description: 'Supplier register: category, rating, open PO value, on-time %.',
+    description:
+      'Supplier register: identity, GST and statutory details, bank details, documents and approval status (SOP/PROC/CBG/001 Addendum A).',
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
-    sortOrder: 214,
+    sortOrder: 218,
   },
   {
     suite: 'epc',
@@ -452,10 +470,11 @@ export const NAV_SEED: NavSeed[] = [
     path: '/registers/vendor_performance',
     label: 'Vendor performance',
     icon: 'gauge',
-    description: 'Auto and manual vendor grades: on-time %, rejection %, overall score.',
+    description:
+      'Weighted scorecard on the 12 agreed SOP parameters, auto-fed from PO, GRN, expediting and payment data. Rating bands: Excellent / Good / Average / Poor / Critical.',
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
-    sortOrder: 215,
+    sortOrder: 219,
   },
   {
     suite: 'epc',
@@ -779,7 +798,7 @@ export const NAV_SEED: NavSeed[] = [
   {
     suite: 'epc',
     group: 'Commercial',
-    path: '/registers/bills',
+    path: '/registers/ra_bills',
     label: 'Bills and invoices',
     icon: 'file-text',
     description: 'Progress billing: invoice register, status and collection.',
@@ -790,7 +809,7 @@ export const NAV_SEED: NavSeed[] = [
   {
     suite: 'epc',
     group: 'Material',
-    path: '/registers/grns',
+    path: '/registers/goods_receipts',
     label: 'Goods receipts',
     icon: 'package',
     description: 'GRN register against purchase orders: received quantity and value.',
@@ -798,18 +817,6 @@ export const NAV_SEED: NavSeed[] = [
     modules: ['procurement'],
     sortOrder: 302,
   },
-  {
-    suite: 'epc',
-    group: 'Material',
-    path: '/registers/payments',
-    label: 'Payments to vendors',
-    icon: 'wallet',
-    description: 'Vendor payment register: amount, reference and disbursement date.',
-    requiredPermission: 'billing:view',
-    modules: ['billing'],
-    sortOrder: 303,
-  },
-
   {
     suite: 'epc',
     group: 'Across projects',

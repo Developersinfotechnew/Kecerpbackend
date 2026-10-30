@@ -1,7 +1,9 @@
 import { Types } from 'mongoose';
 
 import { errors } from '../../core/errors/index.js';
+import type { IRecord } from '../records/record.model.js';
 import { Client } from '../admin/client.model.js';
+import { DataRecord } from '../records/record.model.js';
 import { User } from '../admin/user.model.js';
 import {
   Project,
@@ -74,6 +76,7 @@ export interface CreateProjectInput {
   currency?: string | undefined;
   projectType?: string | undefined;
   targetMargin?: number | undefined;
+  scope?: string | undefined;
   baselineStart?: string | null | undefined;
   baselineFinish?: string | null | undefined;
   health?: 'green' | 'amber' | 'red' | undefined;
@@ -112,6 +115,7 @@ export interface ProjectOut {
   currency: string;
   projectType: string;
   targetMargin: number;
+  scope: string;
   contractValue: number;
   budget: number;
   committed: number;
@@ -148,6 +152,7 @@ interface ProjectLike {
   _id: Types.ObjectId;
   code: string;
   name: string;
+  scope?: string;
   location: string;
   kind: ProjectKind;
   stage: Stage | null;
@@ -206,6 +211,7 @@ export function serializeProject(p: ProjectLike, stages: ProjectLike[] = []): Pr
     currency: p.currency,
     projectType: p.projectType,
     targetMargin: p.targetMargin,
+    scope: p.scope ?? '',
     contractValue: p.contractValue,
     budget: p.budget,
     committed: p.committed,
@@ -345,6 +351,7 @@ export async function createProjectWithStages(
       currency: input.currency ?? 'INR',
       projectType: input.projectType ?? 'EPC',
       targetMargin: input.targetMargin ?? 0,
+      scope: input.scope ?? '',
       contractValue: value,
       budget: value,
       baselineStart: toDate(input.baselineStart),
@@ -381,6 +388,7 @@ export async function createProjectWithStages(
     currency: input.currency ?? 'INR',
     projectType: input.projectType ?? 'EPC',
     targetMargin: input.targetMargin ?? 0,
+    scope: input.scope ?? '',
     contractValue,
     // An explicit budget envelope is the approved number; when the form
     // leaves it blank the contract value is the starting envelope, as before.
@@ -549,6 +557,69 @@ export async function applyServiceLines(
   }
 
   return { added, dropped };
+}
+
+/**
+ * Client batch, items 1 + 5: SPI, CPI and physical progress are self-calculated
+ * from the project's live work_packages register, not stored defaults.
+ *
+ *   SPI = EV / PV, CPI = EV / AC, progress = EV / BAC.
+ *
+ * A project with no work-package rows has no earned value yet, so all three
+ * come back as 0. That is the client's rule: "no activity, the number is
+ * zero." The old stored defaults read 1 (= 100%), which is why a fresh
+ * project displayed a perfect performance score.
+ */
+export async function computeProjectEvm(
+  projectIds: string[],
+): Promise<Map<string, { spi: number; cpi: number; progress: number }>> {
+  interface Cell { pv: number; ev: number; ac: number; bac: number }
+  const sums = new Map<string, Cell>();
+  for (const id of projectIds) sums.set(id, { pv: 0, ev: 0, ac: 0, bac: 0 });
+
+  if (projectIds.length === 0) return new Map();
+
+  const mongoIds = projectIds
+    .map((id) => {
+      try {
+        return new Types.ObjectId(id);
+      } catch {
+        return null;
+      }
+    })
+    .filter((v): v is Types.ObjectId => v !== null);
+
+  const rows: IRecord[] = await DataRecord.find({
+    typeKey: 'work_packages',
+    projectId: { $in: mongoIds },
+    deletedAt: null,
+    isActive: true,
+  })
+    .select('projectId data')
+    .limit(5000)
+    .exec()
+    .catch(() => [] as IRecord[]);
+
+  for (const row of rows) {
+    if (!row.projectId) continue;
+    const key = String(row.projectId);
+    const cell = sums.get(key);
+    if (!cell) continue;
+    cell.pv += Number(row.data.pv ?? 0);
+    cell.ev += Number(row.data.ev ?? 0);
+    cell.ac += Number(row.data.ac ?? 0);
+    cell.bac += Number(row.data.bac ?? 0);
+  }
+
+  const result: Map<string, { spi: number; cpi: number; progress: number }> = new Map();
+  for (const [key, c] of sums) {
+    const progress = c.bac > 0 ? Math.round((c.ev / c.bac) * 1000) / 10 : 0;
+    const spi = c.pv > 0 ? Math.round((c.ev / c.pv) * 100) / 100 : 0;
+    const cpi = c.ac > 0 ? Math.round((c.ev / c.ac) * 100) / 100 : 0;
+    result.set(key, { spi, cpi, progress });
+  }
+
+  return result;
 }
 
 export async function startProjectCreationChain(

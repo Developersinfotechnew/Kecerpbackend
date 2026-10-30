@@ -49,6 +49,14 @@ export interface IRecordField {
   /** Allowed values for `select` and `status`. */
   options: string[];
 
+  /**
+   * Live option source: a register key. When set on a `select` field, the
+   * dropdown is fed from that register's title values instead of static
+   * options — e.g. the GRN vendor list follows the Vendor master. Loose
+   * coupling: one optional key, no engine change.
+   */
+  optionsFrom?: string;
+
   /** Target collection for `ref`. Empty string for every other type. */
   refType: RefTarget | '';
 
@@ -123,6 +131,9 @@ const fieldSchema = new Schema<IRecordField>(
     required: { type: Boolean, default: false },
 
     options: { type: [String], default: [] },
+
+    // Live option source register; undefined for every field without one.
+    optionsFrom: { type: String, default: undefined },
 
     refType: { type: String, enum: [...REF_TARGETS, ''], default: '' },
 
