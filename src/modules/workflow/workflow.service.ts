@@ -1445,8 +1445,19 @@ export async function queueFor(
     if (!steps) continue;
 
     const applicable = applicableSteps(steps, instance.amount);
-    const step = applicable.find((s) => s.order === instance.currentStep);
-    if (!step) continue;
+    let step = applicable.find((s) => s.order === instance.currentStep);
+    if (!step) {
+      // The live chain was edited while this item was in flight: the parked
+      // step no longer exists. Self-heal to the next live step (the same rule
+      // act() applies) and persist it, so the item reroutes to whoever now
+      // owns the chain instead of vanishing from every queue.
+      const next = applicable.find((s) => s.order > instance.currentStep);
+      if (!next) continue;
+      instance.currentStep = next.order;
+      instance.totalSteps = applicable.length;
+      await instance.save();
+      step = next;
+    }
 
     // Regular users see only the steps their role owns. Platform roles
     // (superadmin, ceo) see every pending item, because they may act on any

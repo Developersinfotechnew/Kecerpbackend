@@ -2215,6 +2215,300 @@ f('serviceLine', 'Service line', 'select', {
   // was a vendor-side activity and was deleted from the buyer portal. Seed-sync
   // prunes the orphaned register path on boot; existing rows stay as history.
 
+  // ── PMC suite: the control registers of the KEC PMC Rev 0 scope (PDF §6) ──
+  // Every register is project-scoped: the row carries the projectId, and the
+  // PMC dashboard/stage/financial/handover pages derive everything from these
+  // rows. Seed overwrites fields on boot; admin edits stay live.
+  {
+    key: 'stages',
+    label: 'Stage register',
+    description: 'The 7-stage PMC lifecycle: one row per stage, each with owner, planned and actual dates, gate and status. Stage closure needs its deliverables complete.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'git-branch',
+    refPrefix: 'PST',
+    titleField: 'stage',
+    fields: [
+      f('stage', 'Stage', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('objective', 'Objective', 'text', { listColumn: false, sortOrder: 20 }),
+      f('gate', 'Primary control / gate', 'text', { listColumn: false, sortOrder: 30 }),
+      f('owner', 'Owner', 'text', { listColumn: true, sortOrder: 40 }),
+      f('plannedDate', 'Planned date', 'date', { listColumn: true, sortOrder: 50 }),
+      f('actualDate', 'Actual date', 'date', { listColumn: true, sortOrder: 60 }),
+      f('deliverables', 'Outstanding deliverables', 'text', { listColumn: false, sortOrder: 70 }),
+      f('status', 'Status', 'status', {
+        options: ['Not Started', 'Active', 'On Hold', 'Completed', 'Not Applicable'],
+        required: true, defaultValue: 'Not Started', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_actions',
+    label: 'PMC action register',
+    description: 'Meetings and commitments: every action has an owner, a due date, closure evidence and an escalation path.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'check',
+    refPrefix: 'ACT',
+    titleField: 'action',
+    fields: [
+      f('action', 'Action', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('owner', 'Owner', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('dueDate', 'Due date', 'date', { required: true, listColumn: true, sortOrder: 30 }),
+      f('linkedTo', 'Linked to (meeting / decision / contract)', 'text', { listColumn: false, sortOrder: 40 }),
+      f('evidence', 'Closure evidence', 'text', { listColumn: false, sortOrder: 50 }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'In progress', 'Overdue', 'Escalated', 'Closed'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 60,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_meetings',
+    label: 'PMC meetings',
+    description: 'Regular PMC governance: meeting, participants, agenda, MOM and the actions it raised.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'users',
+    refPrefix: 'MTG',
+    titleField: 'meeting',
+    fields: [
+      f('meeting', 'Meeting', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('meetingDate', 'Date', 'date', { required: true, listColumn: true, sortOrder: 20 }),
+      f('participants', 'Participants', 'text', { listColumn: false, sortOrder: 30 }),
+      f('agenda', 'Agenda', 'text', { listColumn: false, sortOrder: 40 }),
+      f('mom', 'MOM / decisions', 'textarea', { listColumn: false, sortOrder: 50 }),
+      f('actionsRaised', 'Actions raised (no.)', 'number', { align: 'right', listColumn: true, sortOrder: 60 }),
+      f('status', 'Status', 'status', {
+        options: ['Scheduled', 'Held', 'Cancelled'],
+        required: true, defaultValue: 'Scheduled', align: 'right', listColumn: true, sortOrder: 70,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_decisions',
+    label: 'PMC decision register',
+    description: 'Client and lender decisions: who decided, on what authority, with what impact.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'stamp',
+    refPrefix: 'DEC',
+    titleField: 'decision',
+    fields: [
+      f('decision', 'Decision', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('decidedOn', 'Decision date', 'date', { required: true, listColumn: true, sortOrder: 20 }),
+      f('authority', 'Deciding authority', 'text', { listColumn: true, sortOrder: 30 }),
+      f('impact', 'Impact', 'text', { listColumn: false, sortOrder: 40 }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'Accepted', 'Rejected', 'Superseded'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 50,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_risks',
+    label: 'PMC risk register',
+    description: 'Risk, cause, impact, probability, mitigation and the owner driving it down.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'alert',
+    refPrefix: 'RSK',
+    titleField: 'risk',
+    fields: [
+      f('risk', 'Risk', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('cause', 'Cause', 'text', { listColumn: false, sortOrder: 20 }),
+      f('impact', 'Impact', 'text', { listColumn: false, sortOrder: 30 }),
+      f('probability', 'Probability', 'select', {
+        options: ['Low', 'Medium', 'High'], defaultValue: 'Medium', listColumn: true, sortOrder: 40,
+      }),
+      f('mitigation', 'Mitigation', 'text', { listColumn: false, sortOrder: 50 }),
+      f('owner', 'Owner', 'text', { listColumn: true, sortOrder: 60 }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'Mitigating', 'Closed'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 70,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_issues',
+    label: 'PMC issue register',
+    description: 'Live issues: impact, owner, due date, escalation and the closure note.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'alert-circle',
+    refPrefix: 'ISS',
+    titleField: 'issue',
+    fields: [
+      f('issue', 'Issue', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('impact', 'Impact', 'text', { listColumn: false, sortOrder: 20 }),
+      f('owner', 'Owner', 'text', { required: true, listColumn: true, sortOrder: 30 }),
+      f('dueDate', 'Due date', 'date', { listColumn: true, sortOrder: 40 }),
+      f('escalation', 'Escalation note', 'text', { listColumn: false, sortOrder: 50 }),
+      f('closureNote', 'Closure note', 'text', { listColumn: false, sortOrder: 60 }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'In progress', 'Blocked', 'Closed'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 70,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_compliance',
+    label: 'PMC compliance register',
+    description: 'Statutory and contractual requirements: authority, due date, evidence, compliance status.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'shield',
+    refPrefix: 'CMP',
+    titleField: 'requirement',
+    fields: [
+      f('requirement', 'Requirement', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('authority', 'Authority', 'text', { listColumn: true, sortOrder: 20 }),
+      f('dueDate', 'Due date', 'date', { listColumn: true, sortOrder: 30 }),
+      f('evidence', 'Evidence', 'text', { listColumn: false, sortOrder: 40 }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'In progress', 'Complied', 'Exempt', 'Overdue'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 50,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_audits',
+    label: 'PMC audit register',
+    description: 'Monthly EPC / compliance audits: period, scope, findings, severity, corrective action, closure.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'search',
+    refPrefix: 'AUD',
+    titleField: 'finding',
+    fields: [
+      f('auditPeriod', 'Audit period', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('scope', 'Scope', 'text', { listColumn: false, sortOrder: 20 }),
+      f('finding', 'Finding', 'text', { required: true, listColumn: true, sortOrder: 30 }),
+      f('severity', 'Severity', 'select', {
+        options: ['Low', 'Medium', 'High', 'Critical'],
+        defaultValue: 'Medium', listColumn: true, sortOrder: 40,
+      }),
+      f('action', 'Corrective action', 'text', { listColumn: false, sortOrder: 50 }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'Response awaited', 'Closed', 'Exception accepted'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 60,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_payments',
+    label: 'PMC payment register',
+    description: 'Payment and invoice monitoring without the PMC being the payer or system of record: invoice, approved vs paid, status.',
+    permissionModule: 'sla',
+    suite: 'pmc',
+    icon: 'coins',
+    refPrefix: 'PMT',
+    titleField: 'invoice',
+    fields: [
+      f('invoice', 'Invoice / bill', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('contractPackage', 'Contract package', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('dueDate', 'Due date', 'date', { listColumn: true, sortOrder: 30 }),
+      f('approved', 'Approved (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 40 }),
+      f('paid', 'Paid (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 50 }),
+      f('status', 'Status', 'status', {
+        options: ['Under review', 'Approved, unpaid', 'Paid', 'Overdue'],
+        required: true, defaultValue: 'Under review', align: 'right', listColumn: true, sortOrder: 60,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_cashflow',
+    label: 'PMC cash-flow tracker',
+    description: 'Forecast vs actual per period, with the source and the variance reason.',
+    permissionModule: 'sla',
+    suite: 'pmc',
+    icon: 'trending',
+    refPrefix: 'CF',
+    titleField: 'period',
+    fields: [
+      f('period', 'Period', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('expected', 'Expected (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 20 }),
+      f('actual', 'Actual (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 30 }),
+      f('source', 'Source', 'text', { listColumn: false, sortOrder: 40 }),
+      f('varianceNote', 'Variance reason', 'text', { listColumn: false, sortOrder: 50 }),
+    ],
+  },
+
+  {
+    key: 'pmc_contracts',
+    label: 'PMC contract register',
+    description: 'Contract compliance monitoring: parties, value, obligations, milestones, compliance status.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'file-text',
+    refPrefix: 'CTR',
+    titleField: 'contract',
+    fields: [
+      f('contract', 'Contract', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('parties', 'Parties', 'text', { listColumn: true, sortOrder: 20 }),
+      f('value', 'Value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 30 }),
+      f('obligations', 'Obligations', 'text', { listColumn: false, sortOrder: 40 }),
+      f('milestones', 'Milestones', 'text', { listColumn: false, sortOrder: 50 }),
+      f('status', 'Status', 'status', {
+        options: ['Active', 'Compliant', 'Deviation', 'Closed'],
+        required: true, defaultValue: 'Active', align: 'right', listColumn: true, sortOrder: 60,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_subsidy',
+    label: 'PMC subsidy register',
+    description: 'Subsidy facilitation where applicable: scheme, authority, application, documents, amount, status.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'gift',
+    refPrefix: 'SBD',
+    titleField: 'scheme',
+    fields: [
+      f('scheme', 'Scheme', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('authority', 'Authority', 'text', { listColumn: true, sortOrder: 20 }),
+      f('application', 'Application no.', 'text', { listColumn: false, sortOrder: 30 }),
+      f('documents', 'Documents pending', 'text', { listColumn: false, sortOrder: 40 }),
+      f('amount', 'Amount (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 50 }),
+      f('status', 'Status', 'status', {
+        options: ['Not applicable', 'Not started', 'In progress', 'Submitted', 'Approved', 'Disbursed'],
+        required: true, defaultValue: 'Not applicable', align: 'right', listColumn: true, sortOrder: 60,
+      }),
+    ],
+  },
+
+  {
+    key: 'pmc_stakeholders',
+    label: 'PMC stakeholder register',
+    description: 'Client, lender, agency, OMC/CGD and contractor interfaces: role, contact, responsibility, escalation path.',
+    permissionModule: 'compliance',
+    suite: 'pmc',
+    icon: 'users',
+    refPrefix: 'STK',
+    titleField: 'stakeholder',
+    fields: [
+      f('stakeholder', 'Stakeholder', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('role', 'Role / entity type', 'text', { listColumn: true, sortOrder: 20 }),
+      f('contact', 'Contact', 'text', { listColumn: true, sortOrder: 30 }),
+      f('responsibility', 'Responsibility', 'text', { listColumn: false, sortOrder: 40 }),
+      f('escalation', 'Escalation path', 'text', { listColumn: false, sortOrder: 50 }),
+      f('status', 'Status', 'status', {
+        options: ['Active', 'Inactive'],
+        required: true, defaultValue: 'Active', align: 'right', listColumn: true, sortOrder: 60,
+      }),
+    ],
+  },
+
   {
     // CR-25: a post-onboarding change to a project's service lines.
     // Commercial raises it (change + reason), the chain ends at CEO with a

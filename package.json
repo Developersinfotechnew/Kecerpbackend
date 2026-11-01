@@ -14,6 +14,7 @@
     "lint": "eslint src --ext .ts",
     "test": "node --test --import tsx test/**/*.test.ts",
     "seed": "tsx src/scripts/seed.ts",
+    "audit:chains": "tsx src/scripts/audit-chains.ts",
     "seed:reset": "tsx src/scripts/seed.ts --reset"
   },
   "dependencies": {

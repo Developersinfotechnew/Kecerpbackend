@@ -88,12 +88,14 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
   {
     key: 'raise_po',
     label: 'Raise PO',
-    description: 'PO from an approved TBA + CC: commercial budget/vertical check, then PMD or CEO sanction by the amount band.',
+    description:
+      'PO from an approved TBA + CC: commercial budget/vertical check, procurement verification, then PMD or CEO sanction by the amount band. Reroutes live when the admin edits the chain.',
     entity: 'raise_po',
     steps: [
       { order: 1, name: 'Commercial / Finance budget and vertical check', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 2, name: 'PMC PMD sanction (≤ 100L)', role: 'pmcdirector', minAmount: 0, maxAmount: 10_000_000, parallel: false },
-      { order: 3, name: 'CEO sanction (> 100L)', role: 'ceo', minAmount: 10_000_001, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Procurement verification', role: 'procurement', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'PMC PMD sanction (≤ 100L)', role: 'pmcdirector', minAmount: 0, maxAmount: 10_000_000, parallel: false },
+      { order: 4, name: 'CEO sanction (> 100L)', role: 'ceo', minAmount: 10_000_001, maxAmount: 0, parallel: false },
     ],
   },
 
