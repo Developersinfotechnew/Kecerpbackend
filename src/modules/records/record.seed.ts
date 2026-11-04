@@ -52,6 +52,8 @@ function f(
     // Vendor-list pattern: a select points at a source register and RecordForm
     // loads its live rows as options. Omitted keys stay absent.
     ...(rest.optionsFrom !== undefined ? { optionsFrom: rest.optionsFrom } : {}),
+    ...(rest.optionsFromScope !== undefined ? { optionsFromScope: rest.optionsFromScope } : {}),
+    ...(rest.optionsFromDetail !== undefined ? { optionsFromDetail: rest.optionsFromDetail } : {}),
   };
 }
 
@@ -93,7 +95,10 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         options: [
           'Drawing', 'Document', 'BOQ', 'Variation', 'Milestone', 'RA bill',
           'ITP hold point', 'Commissioning test', 'Performance test', 'Handover',
-          'Daily progress', 'Other',
+          'Daily progress',
+          // CR-28: the AVL recommendation sent to the client.
+          'AVL',
+          'Other',
         ],
         required: true,
         listColumn: true,
@@ -113,6 +118,8 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
           'schedule_milestones', 'payment_milestones', 'ra_bills',
           'itp_plans', 'commissioning_tests', 'performance_tests',
           'handover_acceptance', 'warranty_calls',
+          // CR-28: the AVL entry the client approval refers to.
+          'avl_register',
         ],
         listColumn: false,
         sortOrder: 55,
@@ -263,22 +270,29 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
     refPrefix: 'TSK',
     titleField: 'title',
     fields: [
-      f('title', 'Task', 'text', { required: true, sortOrder: 10 }),
-      f('owner', 'Owner', 'text', { required: true, sortOrder: 20 }),
-      f('department', 'Department', 'text', { sortOrder: 30 }),
-      f('linkedTo', 'Linked record', 'text', { sortOrder: 40 }),
-      f('priority', 'Priority', 'select', {
-        options: ['Low', 'Medium', 'High', 'Critical'],
-        defaultValue: 'Medium',
-        sortOrder: 50,
-      }),
-      f('dueDate', 'Due date', 'date', { required: true, sortOrder: 60 }),
+      f('title', 'Task', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('owner', 'Owner', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('department', 'Department', 'text', { listColumn: false, sortOrder: 30 }),
+      // Client log: "what is the linked record?" — it is the WBS / milestone /
+      // deliverable this task feeds, kept as a reference so the task joins the
+      // plan instead of floating free.
+      f('linkedTo', 'Linked to (WBS / milestone / deliverable)', 'text', { listColumn: true, sortOrder: 40 }),
+      // Client log: start date must be on the task; predecessor + successor
+      // carry the schedule link so the critical path can run through it.
+      f('predecessor', 'Predecessor task', 'text', { listColumn: false, sortOrder: 42 }),
+      f('successor', 'Successor task', 'text', { listColumn: false, sortOrder: 44 }),
+      f('startDate', 'Start date', 'date', { required: true, listColumn: true, sortOrder: 50 }),
+      // Duration is the start-to-end gap, shown on the task card. It is derived
+      // from startDate + dueDate at display time, not typed by hand.
+      f('durationDays', 'Duration (days)', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 55 }),
+      f('dueDate', 'End / due date', 'date', { required: true, listColumn: true, sortOrder: 60 }),
       f('recurrence', 'Recurrence', 'select', {
         options: ['None', 'Daily', 'Weekly', 'Monthly'],
         defaultValue: 'None',
+        listColumn: false,
         sortOrder: 70,
       }),
-      f('evidence', 'Closure evidence', 'text', { sortOrder: 80 }),
+      f('evidence', 'Closure evidence', 'text', { listColumn: false, sortOrder: 80 }),
       f('status', 'Status', 'status', {
         options: [
           'Open',
@@ -286,9 +300,14 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
           'Waiting on others',
           'Completed',
           'Verified',
+          // Client log: the task list is editable after save until the PM
+          // finally approves it. 'Approved by PM' is the lock — a locked task
+          // needs a reopen to change again.
+          'Approved by PM',
           'Reopened',
         ],
         defaultValue: 'Open',
+        listColumn: true,
         sortOrder: 90,
       }),
     ],
@@ -354,6 +373,16 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         defaultValue: 'Rev-A',
         listColumn: false,
         sortOrder: 80,
+      }),
+      // Client log: a BOQ line maps to the plan it belongs to. The reference
+      // is selected from the schedule, not typed free: the dropdown lists
+      // this project's WBS plan (project-scoped live options, same engine key
+      // as the DSR task select).
+      f('wbsRef', 'Reference (task / activity / WBS code)', 'select', {
+        listColumn: true,
+        sortOrder: 85,
+        optionsFrom: 'wbs_register',
+        optionsFromScope: 'project',
       }),
       f('vendor', 'Vendor', 'select', {
         listColumn: false,
@@ -592,6 +621,12 @@ f('serviceLine', 'Service line', 'select', {
       f('assetTag', 'Asset / equipment tag (Capex)', 'text', { listColumn: false, sortOrder: 41 }),
       f('costCentre', 'Cost centre (Opex)', 'text', { listColumn: false, sortOrder: 42 }),
       f('expenseHead', 'Expense head (Opex)', 'text', { listColumn: false, sortOrder: 43 }),
+      // Material section, client log: the PO carries the material it buys so
+      // a GRN raised against it reflects the item and quantity automatically,
+      // and the PO can be closed for that material with the received quantity.
+      f('item', 'Item / material', 'text', { required: true, listColumn: true, sortOrder: 45 }),
+      f('quantity', 'PO quantity', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 46 }),
+      f('receivedQty', 'Received qty (from GRNs)', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 47 }),
       f('value', 'PO value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 50 }),
       f('budgetChecked', 'Budget check', 'select', {
         options: ['Within budget', 'Over budget — escalated', 'Not applicable'],
@@ -740,6 +775,59 @@ f('serviceLine', 'Service line', 'select', {
       f('status', 'Status', 'status', {
         options: ['Draft', 'Finance verified', 'Procurement Head approved', 'Active', 'Blacklisted'],
         required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+
+  // CR-28: the Approved Vendor List. A vendor (from the Vendor master, live)
+  // is recommended for a category + service scope; the entry is sent to the
+  // client for approval through the existing client_approvals mechanism —
+  // no new flow. Client approval adds the vendor to the AVL for that scope.
+  {
+    key: 'avl_register',
+    label: 'Approved vendor list',
+    description:
+      'CR-28: AVL recommendation. A Vendor-master vendor, a category and the service scope it covers. Sent to the client for approval (a client_approvals row, sourceRegister avl_register, item type AVL); the client decision flips this row, and an approved entry is an AVL vendor for that scope.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'award',
+    refPrefix: 'AVL',
+    titleField: 'vendor',
+    fields: [
+      // Live Vendor master: the AVL only lists vendors that exist in the
+      // onboarding register, so a name cannot drift between the two.
+      f('vendor', 'Vendor', 'select', {
+        required: true, listColumn: true, sortOrder: 10,
+        optionsFrom: 'vendor_master',
+      }),
+      f('category', 'Category', 'select', {
+        options: ['Equipment', 'Material', 'Services', 'Construction', 'IT/Instrumentation', 'Mixed'],
+        required: true, listColumn: true, sortOrder: 20,
+      }),
+      // What the vendor is approved for — the client reads this on the AVL.
+      f('scopeOfSupply', 'Scope of supply', 'text', {
+        required: true, listColumn: false, sortOrder: 30,
+      }),
+      // CR-28/30: the service line this AVL entry serves; the client
+      // approval row carries the same line.
+      f('serviceLine', 'Service line', 'select', {
+        options: ['EPC', 'PMC', 'EPTP', 'O&M'],
+        required: true, defaultValue: 'EPTP', listColumn: true, sortOrder: 40,
+      }),
+      f('gstNo', 'GSTIN', 'text', { listColumn: false, sortOrder: 50 }),
+      f('basis', 'Basis (performance / recommendation)', 'text', {
+        listColumn: false, sortOrder: 60,
+      }),
+      f('clientApprovalRef', 'Client approval ref', 'text', {
+        // The client_approvals row (CAL-…) opened for this entry. Written by
+        // the operator after sending; the decision sync reads it back.
+        listColumn: false, sortOrder: 70,
+      }),
+      f('status', 'Status', 'status', {
+        // Draft -> Under review (sent to client) -> the client decision:
+        // Client approved = on the AVL for the scope, Client rejected.
+        options: ['Draft', 'Under review', 'Client approved', 'Client rejected'],
+        required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 80,
       }),
     ],
   },
@@ -958,6 +1046,16 @@ f('serviceLine', 'Service line', 'select', {
     fields: [
       f('date', 'Date', 'date', { required: true, listColumn: true, sortOrder: 10 }),
       f('activity', 'Activity', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      // Client log: the DSR is also part of the activity/task plan. The
+      // site engineer selects the task from the plan, not types it: the
+      // dropdown lists this project's WBS activities (project-scoped live
+      // options), so the day's report maps to a plan row.
+      f('planTask', 'Task / activity from plan (WBS code)', 'select', {
+        listColumn: true,
+        sortOrder: 25,
+        optionsFrom: 'wbs_register',
+        optionsFromScope: 'project',
+      }),
       f('item', 'Item', 'text', { listColumn: true, sortOrder: 30 }),
       f('received', 'Received', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 40 }),
       f('consumed', 'Consumed', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 50 }),
@@ -1235,7 +1333,20 @@ f('serviceLine', 'Service line', 'select', {
       f('item', 'Item', 'text', { required: true, listColumn: true, sortOrder: 20 }),
       f('quantity', 'Qty', 'number', { align: 'right', listColumn: true, sortOrder: 30 }),
       f('receivedOn', 'Date', 'date', { listColumn: true, sortOrder: 40 }),
-      f('poRef', 'PO reference', 'text', { listColumn: false, sortOrder: 50 }),
+      // Client log: a GRN is raised against a PO entry. The PO is selected
+      // from this project's open purchase orders (project-scoped live
+      // options), the item and quantity follow it, and the GRN's Accepted /
+      // Part accepted / Rejected status closes the PO for that material with
+      // the received quantity — the PO's status flips to Closed.
+      f('poRef', 'PO reference', 'select', {
+        listColumn: false,
+        sortOrder: 50,
+        optionsFrom: 'raise_po',
+        optionsFromScope: 'project',
+        // Selecting the PO reflects its item and quantity onto the receipt,
+        // so the GRN carries what the PO bought without re-typing.
+        optionsFromDetail: { item: 'item', quantity: 'quantity' },
+      }),
       f('status', 'Status', 'status', {
         options: ['Pending inspection', 'Accepted', 'Part accepted', 'Rejected'],
         required: true, defaultValue: 'Pending inspection', align: 'right', listColumn: true, sortOrder: 60,
@@ -1785,6 +1896,9 @@ f('serviceLine', 'Service line', 'select', {
       }),
       f('ncrRaised', 'NCR raised', 'boolean', { sortOrder: 70 }),
       f('ncrRef', 'NCR ref', 'text', { sortOrder: 75, listColumn: true }),
+      // Client log: an NCR can carry a site image so the finding is visible
+      // without opening the document. Optional — only set when an NCR is raised.
+      f('ncrImage', 'NCR image', 'file', { listColumn: false, sortOrder: 78 }),
       f('closureDate', 'Closure date', 'date', { listColumn: true, sortOrder: 80 }),
       f('status', 'Status', 'status', {
         options: ['Scheduled', 'In progress', 'Passed', 'Failed', 'Closed'],
@@ -1847,7 +1961,12 @@ f('serviceLine', 'Service line', 'select', {
       f('location', 'Location / area', 'text', { sortOrder: 40 }),
       f('raisedOn', 'Raised on', 'date', { required: true, listColumn: true, sortOrder: 50 }),
       f('cause', 'Root cause', 'textarea', { listColumn: false, sortOrder: 60 }),
+      // Client log: three distinct fields, all recorded before the NCR closes —
+      // the immediate correction, the corrective action on the root cause, and
+      // the preventive action so it cannot recur.
+      f('correction', 'Correction (immediate fix)', 'textarea', { listColumn: false, sortOrder: 65 }),
       f('correctiveAction', 'Corrective action', 'textarea', { listColumn: false, sortOrder: 70 }),
+      f('preventiveAction', 'Preventive action', 'textarea', { listColumn: false, sortOrder: 75 }),
       f('owner', 'Owner', 'text', { required: true, listColumn: true, sortOrder: 80 }),
       f('dueDate', 'Due date', 'date', { required: true, listColumn: true, sortOrder: 90 }),
       f('closedDate', 'Closed', 'date', { listColumn: true, sortOrder: 100 }),
@@ -2508,6 +2627,345 @@ f('serviceLine', 'Service line', 'select', {
       }),
     ],
   },
+
+  // ── CRM suite: the pre-ERP sales pipeline ──────────────────────────────
+  // CRM lives on the same register engine as the rest of the platform: one
+  // seed row per module, each gets its own /registers/<key> screen, and the
+  // CRM dashboard derives every tile from these rows. Money is whole-number
+  // ₹ lakhs, matching the ERP. The client is a TEXT on CRM rows: CRM tracks
+  // prospects who are not in the Client master yet; a row converts to a
+  // client master entry when the engagement becomes real (onboarding).
+  {
+    key: 'crm_leads',
+    label: 'CRM leads',
+    description: 'Pre-ERP enquiry intake: company, source, service interest, owner and stage. A qualified lead converts to a deal; a won deal hands off to ERP onboarding.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'flag',
+    refPrefix: 'LD',
+    titleField: 'company',
+    fields: [
+      f('company', 'Company', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('contact', 'Contact person', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('source', 'Source', 'select', {
+        options: ['Tender portal', 'Referral', 'Website', 'Expo', 'Existing client', 'Other'],
+        required: true, defaultValue: 'Other', listColumn: true, sortOrder: 30,
+      }),
+      f('serviceInterest', 'Service interest', 'select', {
+        options: ['EPC', 'PMC', 'EPTP', 'O&M', 'Other'],
+        defaultValue: 'EPC', listColumn: true, sortOrder: 40,
+      }),
+      f('owner', 'Owner', 'text', { listColumn: true, sortOrder: 50 }),
+      f('nextFollowUp', 'Next follow-up', 'date', { listColumn: true, sortOrder: 60 }),
+      f('notes', 'Notes', 'textarea', { listColumn: false, sortOrder: 70 }),
+      f('status', 'Status', 'status', {
+        options: ['New', 'Contacted', 'Qualified', 'Converted', 'Unqualified'],
+        required: true, defaultValue: 'New', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_deals',
+    label: 'CRM deals',
+    description: 'The pipeline spine: one deal per engagement, with service line, value, probability and stage. A Won deal links a contract and can hand off to ERP onboarding.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'target',
+    refPrefix: 'DL',
+    titleField: 'name',
+    fields: [
+      f('name', 'Deal', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('client', 'Client', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('serviceLine', 'Service line', 'select', {
+        options: ['EPC', 'PMC', 'EPTP', 'O&M', 'Other'],
+        required: true, defaultValue: 'EPC', listColumn: true, sortOrder: 30,
+      }),
+      f('value', 'Value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 40 }),
+      f('probability', 'Probability %', 'percent', { min: 0, max: 100, align: 'right', listColumn: true, sortOrder: 50 }),
+      f('stage', 'Stage', 'select', {
+        options: ['Qualified', 'Proposal', 'Technical', 'Commercial', 'Negotiation', 'Won', 'Lost'],
+        required: true, defaultValue: 'Qualified', listColumn: true, sortOrder: 60,
+      }),
+      f('owner', 'Owner', 'text', { listColumn: true, sortOrder: 70 }),
+      f('expectedClose', 'Expected close', 'date', { listColumn: true, sortOrder: 80 }),
+      f('lossReason', 'Loss reason', 'text', { listColumn: false, sortOrder: 90 }),
+      f('leadRef', 'From lead (ref)', 'text', { listColumn: false, sortOrder: 100 }),
+      f('status', 'Status', 'status', {
+        options: ['In progress', 'Won', 'Lost'],
+        required: true, defaultValue: 'In progress', align: 'right', listColumn: true, sortOrder: 110,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_tenders',
+    label: 'Tenders / RFPs',
+    description: 'Tender tracking against a client: notice, pre-bid meeting, clarification log, EMD, submission deadline and outcome. Links the deal it belongs to.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'send',
+    refPrefix: 'TDR',
+    titleField: 'refNo',
+    fields: [
+      f('refNo', 'Tender / RFP no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('client', 'Client', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('service', 'Service', 'text', { listColumn: true, sortOrder: 30 }),
+      f('value', 'Estimate (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 40 }),
+      f('noticeDate', 'Notice date', 'date', { listColumn: true, sortOrder: 50 }),
+      f('preBidMeeting', 'Pre-bid meeting', 'date', { listColumn: false, sortOrder: 60 }),
+      f('clarifications', 'Clarification log (Q&A)', 'textarea', { listColumn: false, sortOrder: 70 }),
+      f('emd', 'EMD (₹L)', 'currency', { align: 'right', listColumn: false, sortOrder: 80 }),
+      f('dueDate', 'Submission due', 'date', { required: true, listColumn: true, sortOrder: 90 }),
+      f('dealRef', 'Deal (ref)', 'text', { listColumn: false, sortOrder: 100 }),
+      f('outcome', 'Outcome note', 'text', { listColumn: false, sortOrder: 110 }),
+      f('status', 'Status', 'status', {
+        options: ['Identified', 'Pre-bid', 'Preparing', 'Submitted', 'Awarded', 'Lost', 'Withdrawn'],
+        required: true, defaultValue: 'Identified', align: 'right', listColumn: true, sortOrder: 120,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_quotations',
+    label: 'Quotations',
+    description: 'Commercial documents against a deal or tender, with revision control, validity and the client response.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'file-text',
+    refPrefix: 'QT',
+    titleField: 'quoteNo',
+    fields: [
+      f('quoteNo', 'Quote no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('title', 'Title / scope', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('dealRef', 'Deal (ref)', 'text', { listColumn: true, sortOrder: 30 }),
+      f('revision', 'Revision', 'select', {
+        options: ['Rev A', 'Rev B', 'Rev C', 'Final'],
+        defaultValue: 'Rev A', listColumn: true, sortOrder: 40,
+      }),
+      f('value', 'Value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 50 }),
+      f('validityDays', 'Validity (days)', 'number', { align: 'right', min: 0, listColumn: false, sortOrder: 60 }),
+      f('submittedOn', 'Submitted on', 'date', { listColumn: true, sortOrder: 70 }),
+      f('clientResponse', 'Client response', 'text', { listColumn: false, sortOrder: 80 }),
+      f('status', 'Status', 'status', {
+        options: ['Draft', 'Sent', 'Under review', 'Accepted', 'Rejected', 'Withdrawn'],
+        required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_campaigns',
+    label: 'CRM campaigns',
+    description: 'Demand generation: channel, cost, period, leads generated and deals closed. ROI is value closed against campaign cost, computed on the dashboard.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'megaphone',
+    refPrefix: 'CMG',
+    titleField: 'name',
+    fields: [
+      f('name', 'Campaign', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('channel', 'Channel', 'select', {
+        options: ['Expo', 'Mailing', 'Tender portal', 'Association', 'Social', 'Other'],
+        defaultValue: 'Other', listColumn: true, sortOrder: 20,
+      }),
+      f('cost', 'Cost (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 30 }),
+      f('startDate', 'Start', 'date', { listColumn: true, sortOrder: 40 }),
+      f('endDate', 'End', 'date', { listColumn: true, sortOrder: 50 }),
+      f('leadsGenerated', 'Leads generated', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 60 }),
+      f('dealsClosed', 'Deals closed (no.)', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 70 }),
+      f('closedValue', 'Closed value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 80 }),
+      f('status', 'Status', 'status', {
+        options: ['Planned', 'Running', 'Closed'],
+        required: true, defaultValue: 'Planned', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_notes',
+    label: 'CRM notes',
+    description: 'Attach a note to any CRM entity (lead, deal, client, contract, invoice) with an optional follow-up flag.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'note',
+    refPrefix: 'NT',
+    titleField: 'note',
+    fields: [
+      f('note', 'Note', 'textarea', { required: true, listColumn: true, sortOrder: 10 }),
+      f('parentType', 'On (entity)', 'select', {
+        options: ['Lead', 'Deal', 'Client', 'Contract', 'Invoice', 'Tender', 'Other'],
+        defaultValue: 'Other', listColumn: true, sortOrder: 20,
+      }),
+      f('parentRef', 'Linked ref', 'text', { listColumn: true, sortOrder: 30 }),
+      f('followUp', 'Follow-up', 'select', {
+        options: ['No', 'Yes'],
+        defaultValue: 'No', align: 'right', listColumn: true, sortOrder: 40,
+      }),
+      f('author', 'Author', 'text', { listColumn: true, sortOrder: 50 }),
+      f('notedOn', 'Noted on', 'date', { listColumn: true, sortOrder: 60 }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'Resolved'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 70,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_events',
+    label: 'CRM calendar',
+    description: 'Meetings, calls, site visits, bid due dates and follow-ups on any CRM entity. The dashboard shows upcoming events.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'calendar',
+    refPrefix: 'CVL',
+    titleField: 'title',
+    fields: [
+      f('title', 'Event', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('eventType', 'Type', 'select', {
+        options: ['Meeting', 'Call', 'Site visit', 'Pre-bid', 'Bid due', 'Follow-up', 'Presentation', 'Other'],
+        defaultValue: 'Meeting', listColumn: true, sortOrder: 20,
+      }),
+      f('eventDate', 'Date', 'date', { required: true, listColumn: true, sortOrder: 30 }),
+      f('owner', 'Owner', 'text', { listColumn: true, sortOrder: 40 }),
+      f('linkedRef', 'Linked record (ref)', 'text', { listColumn: false, sortOrder: 50 }),
+      f('status', 'Status', 'status', {
+        options: ['Scheduled', 'Held', 'Completed', 'Cancelled'],
+        required: true, defaultValue: 'Scheduled', align: 'right', listColumn: true, sortOrder: 60,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_contracts',
+    label: 'CRM contracts',
+    description: 'Signed commercial references after a Won deal: value, terms, period, execution status. The ERP handoff point for a real engagement.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'file-text',
+    refPrefix: 'CT',
+    titleField: 'contractNo',
+    fields: [
+      f('contractNo', 'Contract / WO no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('client', 'Client', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('dealRef', 'Deal (ref)', 'text', { listColumn: true, sortOrder: 30 }),
+      f('value', 'Value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 40 }),
+      f('terms', 'Commercial terms', 'text', { listColumn: false, sortOrder: 50 }),
+      f('startDate', 'Start', 'date', { listColumn: true, sortOrder: 60 }),
+      f('endDate', 'End', 'date', { listColumn: true, sortOrder: 70 }),
+      f('sourceQuotation', 'From quotation (ref)', 'text', { listColumn: false, sortOrder: 80 }),
+      f('status', 'Status', 'status', {
+        options: ['Draft', 'Signed', 'In execution', 'Closed', 'Disputed'],
+        required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_invoices',
+    label: 'CRM invoices',
+    description: 'Billing against a contract or deal: line value, issue and due dates, paid-to-date and collection status. Overdue is computed on the dashboard, not stored.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'receipt',
+    refPrefix: 'IN',
+    titleField: 'invoiceNo',
+    fields: [
+      f('invoiceNo', 'Invoice no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('client', 'Client', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('contractRef', 'Contract (ref)', 'text', { listColumn: true, sortOrder: 30 }),
+      f('value', 'Amount (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 40 }),
+      f('issueDate', 'Issued', 'date', { listColumn: true, sortOrder: 50 }),
+      f('dueDate', 'Due', 'date', { required: true, listColumn: true, sortOrder: 60 }),
+      f('paid', 'Paid to date (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 70 }),
+      f('status', 'Status', 'status', {
+        options: ['Draft', 'Sent', 'Paid', 'Partial', 'Overdue', 'Disputed'],
+        required: true, defaultValue: 'Sent', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_payments',
+    label: 'CRM payments',
+    description: 'Receipts against invoices: amount, method, reference, verification. Feeds the collection KPIs and aging on the CRM dashboard.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'coins',
+    refPrefix: 'PYP',
+    titleField: 'receiptNo',
+    fields: [
+      f('receiptNo', 'Receipt / receipt no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('client', 'Client', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('invoiceRef', 'Invoice (ref)', 'text', { listColumn: true, sortOrder: 30 }),
+      f('amount', 'Amount (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 40 }),
+      f('date', 'Payment date', 'date', { required: true, listColumn: true, sortOrder: 50 }),
+      f('method', 'Method', 'select', {
+        options: ['NEFT', 'RTGS', 'Cheque', 'Cash', 'Other'],
+        defaultValue: 'NEFT', listColumn: true, sortOrder: 60,
+      }),
+      f('referenceNo', 'Reference no.', 'text', { listColumn: false, sortOrder: 70 }),
+      f('status', 'Status', 'status', {
+        options: ['Pending verification', 'Verified'],
+        required: true, defaultValue: 'Pending verification', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_recurring',
+    label: 'Recurring billing',
+    description: 'Recurring invoice plans (O&M retainer, monitoring, advisory): amount, frequency, period, next run. Each run generates a normal invoice linked back.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'repeat',
+    refPrefix: 'RC',
+    titleField: 'planName',
+    fields: [
+      f('planName', 'Plan', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('client', 'Client', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('amount', 'Amount per run (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 30 }),
+      f('frequency', 'Frequency', 'select', {
+        options: ['Monthly', 'Quarterly', 'Half-yearly', 'Yearly'],
+        defaultValue: 'Monthly', listColumn: true, sortOrder: 40,
+      }),
+      f('startDate', 'Start', 'date', { listColumn: true, sortOrder: 50 }),
+      f('stopDate', 'Stop', 'date', { listColumn: true, sortOrder: 60 }),
+      f('nextRun', 'Next run', 'date', { listColumn: true, sortOrder: 70 }),
+      f('lastInvoiceRef', 'Last generated invoice (ref)', 'text', { listColumn: false, sortOrder: 80 }),
+      f('status', 'Status', 'status', {
+        options: ['Active', 'Paused', 'Stopped'],
+        required: true, defaultValue: 'Active', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_employees',
+    label: 'CRM team',
+    description: 'The KEC people running the pipeline: role, territory, owned pipeline. Personal KPI cards derive open pipeline, win rate and revenue collected from the other registers.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'users',
+    refPrefix: 'EMP',
+    titleField: 'name',
+    fields: [
+      f('name', 'Employee', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('role', 'Role', 'select', {
+        options: ['Sales engineer', 'Account manager', 'Bid manager', 'Finance', 'Relationship manager', 'Other'],
+        defaultValue: 'Sales engineer', listColumn: true, sortOrder: 20,
+      }),
+      f('territory', 'Territory / region', 'text', { listColumn: true, sortOrder: 30 }),
+      f('email', 'Email', 'text', { listColumn: false, sortOrder: 40 }),
+      f('phone', 'Phone', 'text', { listColumn: false, sortOrder: 50 }),
+      f('ownedPipeline', 'Owned pipeline (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 60 }),
+      f('status', 'Status', 'status', {
+        options: ['Active', 'On leave', 'Left'],
+        required: true, defaultValue: 'Active', align: 'right', listColumn: true, sortOrder: 70,
+      }),
+    ],
+  },
+
 
   {
     // CR-25: a post-onboarding change to a project's service lines.

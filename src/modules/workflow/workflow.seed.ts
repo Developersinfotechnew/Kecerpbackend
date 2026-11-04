@@ -191,16 +191,9 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
   },
 
   // ── Matrix row 6: DSR ─────────────────────────────────────────────────
-  {
-    key: 'dsr_approval',
-    label: 'DSR approval',
-    description: 'Daily site report sign-off. Site engineer confirms, PM approves.',
-    entity: 'dsr',
-    steps: [
-      { order: 1, name: 'Site engineer confirmation', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 2, name: 'Project manager approval', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
-    ],
-  },
+  // DSR is a record, not a request — the site engineer logs the day, no
+  // approval chain runs on it. The orphan dsr_approval chain was removed;
+  // seed-sync deactivates it on boot.
 
   // ── Matrix row 7: Variation ───────────────────────────────────────────
   {

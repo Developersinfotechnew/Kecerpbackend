@@ -57,6 +57,22 @@ export interface IRecordField {
    */
   optionsFrom?: string;
 
+  /**
+   * Scope for `optionsFrom`. When 'project', the live option list is loaded
+   * for the record's own project, not globally: a DSR entry gets this
+   * project's plan (WBS) in its task dropdown, never another project's.
+   */
+  optionsFromScope?: string;
+
+  /**
+   * Auto-reflect: when a `select` field is fed from a register (optionsFrom),
+   * picking an option copies that row's declared fields onto the form. Keys
+   * are the target form field keys, values are the source row's data keys —
+   * e.g. the GRN's PO select reflects the PO's item and quantity so the
+   * receipt reads exactly what the PO bought.
+   */
+  optionsFromDetail?: Record<string, string>;
+
   /** Target collection for `ref`. Empty string for every other type. */
   refType: RefTarget | '';
 
@@ -134,6 +150,8 @@ const fieldSchema = new Schema<IRecordField>(
 
     // Live option source register; undefined for every field without one.
     optionsFrom: { type: String, default: undefined },
+    optionsFromScope: { type: String, default: undefined },
+    optionsFromDetail: { type: Object, default: undefined },
 
     refType: { type: String, enum: [...REF_TARGETS, ''], default: '' },
 

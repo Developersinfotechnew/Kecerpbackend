@@ -458,6 +458,14 @@ const DECISION_STATUS_MAP: Record<string, Record<string, string[]>> = {
     returned: ['In progress'],
     rejected: ['Failed'],
   },
+  // CR-28: the client's decision on an AVL recommendation. Returned means
+  // the client wants the entry revised, so it goes back to Under review.
+  'avl_register': {
+    approved: ['Client approved'],
+    'approved_with_comments': ['Client approved'],
+    returned: ['Under review'],
+    rejected: ['Client rejected'],
+  },
   'performance_tests': {
     approved: ['Achieved'],
     'approved_with_comments': ['Achieved'],
@@ -550,12 +558,115 @@ async function syncSourceRegisterStatus(
  */
 const LOCKED_DECISIONS = new Set(['Approved', 'Approved with comments', 'Returned', 'Rejected']);
 
+/**
+ * The material-section close loop. A GRN raised against a PO carries the PO
+ * reference; when the GRN inspects good, its received quantity rolls up into
+ * the PO's `receivedQty` and the PO closes once every unit of the material is
+ * accounted for.
+ *
+ * The roll-up is idempotent: `receivedQty` is recomputed as the sum of every
+ * non-rejected GRN quantity against that PO, never incremented per save. A
+ * GRN edited or a second partial receipt lands without double-counting. A
+ * Rejected GRN books nothing. The PO flips to Closed when its quantity is
+ * fully received; a shortfall leaves it open for the balance to be received
+ * or the PO to be closed manually.
+ */
+async function syncPoFromGrn(record: IRecord): Promise<void> {
+  const data = record.data as Record<string, unknown>;
+  const poRef = String(data.poRef ?? '').trim();
+  if (!poRef) return;
+
+  // All GRN rows against this PO that inspected good, this one included.
+  const receipts = await DataRecord.find({
+    typeKey: 'goods_receipts',
+    'data.poRef': poRef,
+    deletedAt: null,
+    'data.status': { $in: ['Accepted', 'Part accepted'] },
+  })
+    .select('data')
+    .exec();
+  const receivedTotal = receipts.reduce((sum, r) => sum + Number(r.data?.quantity ?? 0), 0);
+
+  const po = await DataRecord.findOne({
+    typeKey: 'raise_po',
+    deletedAt: null,
+    $or: [{ 'data.poNo': poRef }, { ref: poRef }],
+  })
+    .select('data')
+    .exec();
+  if (!po) {
+    logger.warn({ grn: record.ref, poRef }, 'GRN PO roll-up: PO not found, skipped');
+    return;
+  }
+
+  const poQty = Number(po.data?.quantity ?? 0);
+  const patch: Record<string, unknown> = { 'data.receivedQty': receivedTotal };
+  // Closed for the material when the PO quantity is fully received.
+  if (poQty > 0 && receivedTotal >= poQty) patch['data.status'] = 'Closed';
+
+  try {
+    await DataRecord.updateOne({ _id: po._id }, { $set: patch }).exec();
+  } catch (err) {
+    logger.warn({ grn: record.ref, poRef, err: String(err) }, 'GRN PO roll-up failed');
+  }
+}
+
 function assertClientApprovalEditable(record: IRecord, typeKey: string): void {
   if (typeKey !== 'client_approvals') return;
   const decision = String((record.data as Record<string, unknown>).decision ?? '');
   if (LOCKED_DECISIONS.has(decision)) {
     throw errors.forbidden(
       'This client approval row is locked. Its decision has been recorded; a correction is a new row with the reason, not an edit of this one.',
+    );
+  }
+}
+
+/**
+ * The task list is editable after it is saved until the PM finally approves it.
+ * A task at 'Approved by PM' is locked: the only legal move out of the lock is
+ * a status-only change to 'Reopened'. No other field may change while locked,
+ * and a locked task cannot be deleted — reopen it first.
+ */
+/**
+ * Client log: an NCR/CAR closes only with its corrective actions recorded.
+ * The three fields — Correction (immediate fix), Corrective action,
+ * Preventive action — are the record of what was learned, and they must
+ * stay on the row once it closes. A CAPA-blank closure is the exact gap the
+ * log calls out. A Defer row is exempt: a deferral carries its own reason,
+ * not the three actions.
+ */
+function assertNcrCapaComplete(typeKey: string, data: Record<string, unknown>): void {
+  if (typeKey !== 'ncr_register') return;
+  if (String(data.status ?? '') !== 'Closed') return;
+  if (String(data.type ?? 'NCR') === 'Defer') return;
+  const missing: string[] = [];
+  const pairs: Array<[string, string]> = [
+    ['correction', 'Correction (immediate fix)'],
+    ['correctiveAction', 'Corrective action'],
+    ['preventiveAction', 'Preventive action'],
+  ];
+  for (const [key, label] of pairs) {
+    if (!String(data[key] ?? '').trim()) missing.push(label);
+  }
+  if (missing.length === 0) return;
+  throw errors.validation(
+    `The NCR cannot be closed without its corrective actions. Record: ${missing.join(', ')}.`,
+  );
+}
+
+function assertTaskEditable(record: IRecord, typeKey: string, input: Record<string, unknown>): void {
+  if (typeKey !== 'tasks') return;
+  const status = String((record.data as Record<string, unknown>).status ?? '');
+  if (status !== 'Approved by PM') return;
+  const incoming = input.data as Record<string, unknown> | undefined;
+  const nextStatus = incoming ? String(incoming.status ?? '') : '';
+  const statusOnly =
+    incoming !== undefined &&
+    Object.keys(incoming).length === 1 &&
+    'status' in incoming;
+  if (!(nextStatus === 'Reopened' && statusOnly)) {
+    throw errors.forbidden(
+      'This task is approved by the PM and locked. To change it, reopen it first (status to Reopened), then edit.',
     );
   }
 }
@@ -610,6 +721,9 @@ export async function createRecord(
   const rawData = (input.data ?? {}) as Record<string, unknown>;
   const data = validateData(type, rawData, { partial: false });
 
+  // Client log: an NCR/CAR cannot be closed with its CAPA blank.
+  assertNcrCapaComplete(type.key, data);
+
   const projectId = normaliseId(input.projectId);
   const clientId = normaliseId(input.clientId);
 
@@ -628,6 +742,11 @@ export async function createRecord(
 
   await supersedeIfcRevision(type.key, created, data);
   await supersedeDocVersion(type.key, created, data);
+
+  // Material section: a GRN raised against a PO books its received quantity
+  // onto the PO and closes the PO for that material once fully received.
+  if (type.key === 'goods_receipts') await syncPoFromGrn(created);
+
   return created;
 }
 
@@ -706,6 +825,10 @@ export async function updateRecord(
   // decision is already recorded.
   assertClientApprovalEditable(record, type.key);
 
+  // Client log: a task the PM has finally approved is locked; only the
+  // status-only move to 'Reopened' may leave the lock.
+  assertTaskEditable(record, type.key, input);
+
   // CR-13: the approved/published DPR lock, same place, same reason — no
   // route or UI can edit a locked report.
   if (type.key === 'pm_daily_progress' && 'data' in input && input.data !== undefined) {
@@ -717,6 +840,10 @@ export async function updateRecord(
     record.data = { ...record.data, ...partial };
     record.markModified('data');
   }
+
+  // Client log: a closed NCR/CAR keeps its CAPA — a closure attempt with
+  // blank corrective actions is rejected, not written.
+  assertNcrCapaComplete(type.key, record.data as Record<string, unknown>);
 
   if ('projectId' in input) record.projectId = normaliseId(input.projectId);
   if ('clientId' in input) record.clientId = normaliseId(input.clientId);
@@ -731,10 +858,18 @@ export async function updateRecord(
     await syncSourceRegisterStatus(record, (record.data as Record<string, unknown>).decision);
   }
 
+  // A GRN edited after save re-runs the (idempotent) roll-up, so the PO's
+  // received quantity and closed state stay truthful to the current GRN rows.
+  if (type.key === 'goods_receipts') await syncPoFromGrn(record);
+
   return record;
 }
 
 export async function softDeleteRecord(record: IRecord, actor: Actor): Promise<void> {
+  // A task the PM has approved is locked; reopen it before it can be deleted.
+  if (record.typeKey === 'tasks') {
+    assertTaskEditable(record, 'tasks', {});
+  }
   record.deletedAt = new Date();
   record.updatedBy = actor;
   await record.save();

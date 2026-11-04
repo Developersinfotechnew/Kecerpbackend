@@ -209,6 +209,8 @@ export const ROLES: RoleSeed[] = [
       'hr:view', 'hr:create', 'hr:update',
       'expense:view', 'expense:create', 'expense:update',
       'marketing:view', 'marketing:create', 'marketing:update', 'marketing:approve',
+      // The CRM pipeline (pre-ERP): the General role runs it end to end.
+      'crm:view', 'crm:create', 'crm:update', 'crm:approve',
       'calculator:view', 'calculator:create',
       'task:view', 'task:create', 'task:update',
       'notification:view',
