@@ -385,6 +385,7 @@ export async function matrixController(
     { transaction: 'PR',                key: 'purchase_requirement' },
     { transaction: 'PO',                key: 'po_approval' },
     { transaction: 'Material issue',    key: 'material_issue' },
+    { transaction: 'DSR',               key: 'dsr_approval' },
     { transaction: 'Variation',         key: 'variation_approval' },
     { transaction: 'RA / Billing',      key: 'ra_bill' },
     { transaction: 'Commissioning',     key: 'commissioning_approval' },

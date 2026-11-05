@@ -2,11 +2,11 @@ import { Router } from 'express';
 
 import { asyncHandler } from '../../core/middleware/index.js';
 import { authenticate } from '../admin/auth.middleware.js';
-import { requirePerm, requireRole, scopeProjects } from '../admin/authz.middleware.js';
-import { ProjectTeam } from '../project/project-team.model.js';
+import { requirePerm, requireRole } from '../admin/authz.middleware.js';
 import { act, awaitingFor, cancel, historyFor, queueFor, recordApprovalState, recordApprovalStatesFor, returnedBy, resubmit, start, getInstanceTrail, type HistoryStatus } from './workflow.service.js';
 import { TRIGGER_TYPE_KEYS, recordPriority } from '../records/approval-trigger.js';
 import { DataRecord } from '../records/record.model.js';
+import { ApprovalInstance } from './approval-instance.model.js';
 import {
   createChainController,
   deleteChainController,
@@ -32,7 +32,9 @@ workflowRouter.get(
     const user = req.user;
     if (!user) return;
 
-    const items = await queueFor(user.id, user.role, scopeProjects(user));
+    // Role-based inbox: the actor's role decides which items show, no
+    // project scope or team-membership narrowing.
+    const items = await queueFor(user.role);
 
     res.json({ ok: true, data: items });
   }),
@@ -49,7 +51,7 @@ workflowRouter.get(
     const user = req.user;
     if (!user) return;
 
-    const items = await awaitingFor(user.id, scopeProjects(user));
+    const items = await awaitingFor(user.id);
 
     res.json({ ok: true, data: items });
   }),
@@ -69,7 +71,7 @@ workflowRouter.get(
     const user = req.user;
     if (!user) return;
 
-    const items = await returnedBy(user.id, scopeProjects(user));
+    const items = await returnedBy(user.id);
 
     res.json({ ok: true, data: items });
   }),
@@ -95,7 +97,7 @@ workflowRouter.get(
     ];
     const safeStatus = valid.includes(status) ? status : undefined;
 
-    const items = await historyFor(user.id, scopeProjects(user), safeStatus);
+    const items = await historyFor(user.id, safeStatus);
 
     res.json({ ok: true, data: items });
   }),
@@ -155,6 +157,54 @@ workflowRouter.post(
 );
 
 /** Records one actor's decision on one step. */
+/**
+ * Manual send-for-approval: opens the register's mapped chain for a record
+ * whose create-time trigger missed it (old row, or a server that had not
+ * restarted with the trigger). The register key decides the chain — the
+ * client never knows workflow keys. Gated on workflow:create, which every
+ * raiser role carries. A register without a trigger mapping is a 404, not
+ * a broken chain: the UI then simply shows no button.
+ */
+workflowRouter.post(
+  '/instances/send',
+  requirePerm('workflow:create'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+    const body = req.body as { entity?: string; entityId?: string; projectId?: string };
+    const entity = String(body.entity ?? '');
+    const entityId = String(body.entityId ?? '');
+    if (!entity || !entityId) {
+      res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'entity and entityId are required' } });
+      return;
+    }
+    const rec = await DataRecord.findOne({ typeKey: entity, ref: entityId, deletedAt: null }).exec();
+    if (!rec) {
+      res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Record not found' } });
+      return;
+    }
+    // An open or closed chain already owns this record; only send a chain-less row.
+    const existing = await ApprovalInstance.findOne({
+      entity,
+      entityId,
+      deletedAt: null,
+    })
+      .sort({ createdAt: -1 })
+      .exec();
+    if (existing) {
+      res.status(409).json({ ok: false, error: { code: 'ALREADY_STARTED', message: 'This record already has an approval chain.' } });
+      return;
+    }
+    const { startChainForRecord } = await import('../records/approval-trigger.js');
+    const result = await startChainForRecord(entity, rec, { id: user.id, email: user.email });
+    if (!result.id) {
+      res.status(404).json({ ok: false, error: { code: 'NO_CHAIN', message: 'This register has no approval chain configured.' } });
+      return;
+    }
+    res.status(201).json({ ok: true, data: result });
+  }),
+);
+
 workflowRouter.post(
   '/instances/:id/act',
   requirePerm('workflow:approve'),
@@ -202,22 +252,14 @@ workflowRouter.post(
       return;
     }
 
-    const isPlatform = user.role === 'superadmin' || user.role === 'ceo';
-    // Every approval is project-specific: even projectScopeAll users (they
-    // may *see* queues across projects) must be on this project's team for
-    // the step's role to act on it. Only platform roles skip the gate —
-    // a CEO or superadmin may intervene on any project.
-    const skipTeamGate = isPlatform;
-
+    // Role-based approval: owning the step's role is enough to act, no
+    // project-team membership required.
     const result = await act({
       instanceId: id,
       actorId: user.id,
       actorEmail: user.email,
       actorName: user.name,
       actorRole: user.role,
-      // Team gate: scoped users must be on the project team. Users with
-      // projectScopeAll or platform roles skip it, consistent with queueFor.
-      teamMember: skipTeamGate ? true : await isTeamMemberForInstance(id, user.id, user.role),
       action: body.action,
       remark: body.remark ?? '',
       evidence,
@@ -425,28 +467,3 @@ workflowRouter.delete(
   asyncHandler(deleteChainController),
 );
 
-/**
- * Does this user hold the step's role on the team for the instance's project?
- *
- * Loads the instance's projectId, then checks the ProjectTeam collection for
- * a membership with that userId and the current step's role. Platform roles
- * (superadmin, ceo) skip the check; the service layer still enforces them.
- */
-async function isTeamMemberForInstance(
-  instanceId: string,
-  userId: string,
-  stepRole: string,
-): Promise<boolean> {
-  if (stepRole === 'superadmin' || stepRole === 'ceo') return true;
-  const inst = await import('./approval-instance.model.js').then((m) =>
-    m.ApprovalInstance.findOne({ _id: instanceId }).select('projectId').exec(),
-  );
-  if (!inst?.projectId) return false;
-  const member = await ProjectTeam.findOne({
-    projectId: inst.projectId,
-    userId,
-    role: stepRole,
-    deletedAt: null,
-  }).exec();
-  return Boolean(member);
-}

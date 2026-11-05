@@ -529,7 +529,10 @@ f('serviceLine', 'Service line', 'select', {
         sortOrder: 50,
       }),
       f('status', 'Status', 'status', {
-        options: ['Not started', 'In production', 'Part received', 'On track', 'Delayed', 'Delivered', 'Closed'],
+        // The approval words join the delivery words: the PO chain (matrix
+        // row 4) parks the row in Pending approval while it is with a
+        // reviewer, then flips it Approved / Rejected at the outcome.
+        options: ['Not started', 'Pending approval', 'Approved', 'Rejected', 'In production', 'Part received', 'On track', 'Delayed', 'Delivered', 'Closed'],
         required: true,
         defaultValue: 'Not started',
         align: 'right',
@@ -634,7 +637,7 @@ f('serviceLine', 'Service line', 'select', {
       }),
       f('promised', 'Promised delivery', 'date', { listColumn: true, sortOrder: 70 }),
       f('status', 'Status', 'status', {
-        options: ['Draft', 'Under approval', 'Approved', 'Released', 'Locked', 'Closed', 'Rejected'],
+        options: ['Draft', 'Under approval', 'Returned', 'Approved', 'Released', 'Locked', 'Closed', 'Rejected'],
         required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 80,
       }),
     ],
@@ -1064,13 +1067,11 @@ f('serviceLine', 'Service line', 'select', {
       f('hoursLost', 'Hours lost', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 80 }),
       f('reason', 'Reason', 'textarea', { listColumn: false, sortOrder: 90 }),
       f('images', 'Site images', 'file', { listColumn: false, sortOrder: 95 }),
-      // A DSR is a record of the day, not a request. The person who logs it
-      // submits it — no approval chain runs on it, so a new entry lands
-      // "Submitted", not "Draft". Draft stays as an option for a report the
-      // site engineer has not finished yet; everything else is the same.
+      // A DSR row moves WIP until it is raised, Requesting while its chain is
+      // open, then a single outcome word: Approved, Query raised or Reversed.
       f('status', 'Status', 'status', {
-        options: ['Draft', 'Submitted', 'Verified', 'Query raised', 'Reversed'],
-        required: true, defaultValue: 'Submitted', align: 'right', listColumn: true, sortOrder: 100,
+        options: ['WIP', 'Requesting', 'Approved', 'Rejected', 'Query raised'],
+        required: true, defaultValue: 'WIP', align: 'right', listColumn: true, sortOrder: 100,
       }),
     ],
   },
@@ -1377,6 +1378,72 @@ f('serviceLine', 'Service line', 'select', {
     ],
   },
   {
+    // Matrix row 5: a material issue slip — material leaving the store for a
+    // site activity. The store / site confirms the issue, then the PM approves
+    // it on every row (KEC confirmed the PM step applies to all issues; the
+    // chain is role-driven, no amount band). The register was missing when the
+    // chain was seeded; this is the record the chain runs on.
+    key: 'material_issue',
+    label: 'Material issue',
+    description:
+      'Material issued from store to a site activity: item, quantity, destination and the confirming and approving parties.',
+    permissionModule: 'spares',
+    suite: 'epc',
+    icon: 'log-out',
+    refPrefix: 'MI',
+    titleField: 'item',
+    fields: [
+      f('item', 'Item', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('quantity', 'Qty', 'number', { required: true, align: 'right', min: 0, listColumn: true, sortOrder: 20 }),
+      f('unit', 'Unit', 'text', { listColumn: true, sortOrder: 30 }),
+      f('activity', 'Destination activity / WBS', 'text', { listColumn: true, sortOrder: 40 }),
+      f('requestedBy', 'Requested by', 'text', { required: true, listColumn: true, sortOrder: 50 }),
+      f('issuedBy', 'Issued by (store / site)', 'text', { listColumn: true, sortOrder: 60 }),
+      f('issuedOn', 'Date', 'date', { listColumn: true, sortOrder: 70 }),
+      f('remark', 'Remark', 'textarea', { listColumn: false, sortOrder: 80 }),
+      f('status', 'Status', 'status', {
+        // Open is the pre-chain word; Requesting is the in-flight word the
+        // chain stamps on open; Issued is the approved outcome; Rejected the
+        // rejected one.
+        options: ['Open', 'Requesting', 'Issued', 'Rejected'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+  {
+    // Document publication (CR-18): a controlled document released to its
+    // distribution list. Compliance reviews, then the PM approves every
+    // publication row (KEC confirmed the PM step runs on all rows, so the
+    // chain is role-driven — no amount band). The register was missing when
+    // the chain was seeded; this is the record the chain runs on.
+    key: 'document_publication',
+    label: 'Document publication',
+    description:
+      'Publication of a controlled document to its distribution list: document, revision, distribution and the reviewing and approving parties.',
+    permissionModule: 'dms',
+    suite: 'epc',
+    icon: 'send',
+    refPrefix: 'PUB',
+    titleField: 'document',
+    fields: [
+      f('document', 'Document', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('docNo', 'Document no.', 'text', { listColumn: true, sortOrder: 20 }),
+      f('revision', 'Revision', 'text', { listColumn: true, sortOrder: 30 }),
+      f('distribution', 'Distribution list', 'text', { required: true, listColumn: true, sortOrder: 40 }),
+      f('publishedBy', 'Published by', 'text', { required: true, listColumn: true, sortOrder: 50 }),
+      f('publishedOn', 'Date', 'date', { listColumn: true, sortOrder: 60 }),
+      f('remark', 'Remark', 'textarea', { listColumn: false, sortOrder: 70 }),
+      f('file', 'Document', 'file', { listColumn: false, sortOrder: 80 }),
+      f('status', 'Status', 'status', {
+        // Open is the pre-chain word; Requesting is the in-flight word the
+        // chain stamps on open; Published is the approved outcome;
+        // Rejected the rejected one.
+        options: ['Open', 'Requesting', 'Published', 'Rejected'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+  {
     key: 'project_documents',
     label: 'Project documents',
     description:
@@ -1421,21 +1488,23 @@ f('serviceLine', 'Service line', 'select', {
       f('title', 'Title', 'text', { required: true, listColumn: true, sortOrder: 20 }),
       f('docType', 'Document type', 'select', {
         options: ['BFD', 'PFD', 'P&ID', 'Civil drawing', 'PDS', 'Equipment datasheet', 'Electrical SLD', 'Instrumentation', 'Interlock', 'Vendor drawing', 'Calculation sheet', 'FAT report', 'SAT report', 'As-built', 'SOP', 'O&M manual', 'Other'],
-        defaultValue: 'Other', listColumn: true, sortOrder: 25,
+        // Hidden from the table (doc type, WBS, discipline, rev, purpose and
+        // review code all live on the row); they stay in the Details view.
+        defaultValue: 'Other', listColumn: false, sortOrder: 25,
       }),
-      f('wbs', 'WBS', 'text', { listColumn: true, sortOrder: 28 }),
+      f('wbs', 'WBS', 'text', { listColumn: false, sortOrder: 28 }),
       f('discipline', 'Discipline', 'select', {
         options: ['P&ID', 'Plot plan', 'Isometric', 'Structural', 'Civil', 'Electrical', 'HVAC', 'Material', 'Commissioning'],
-        listColumn: true, sortOrder: 30,
+        listColumn: false, sortOrder: 30,
       }),
-      f('rev', 'Rev', 'text', { listColumn: true, sortOrder: 40 }),
+      f('rev', 'Rev', 'text', { listColumn: false, sortOrder: 40 }),
       f('purpose', 'Purpose', 'select', {
         options: ['For approval', 'For information', 'For comment', 'For construction'],
-        defaultValue: 'For approval', listColumn: true, sortOrder: 50,
+        defaultValue: 'For approval', listColumn: false, sortOrder: 50,
       }),
       f('reviewCode', 'Review code', 'select', {
         options: ['A', 'B', 'C', 'D', 'N'],
-        align: 'right', listColumn: true, sortOrder: 60,
+        align: 'right', listColumn: false, sortOrder: 60,
       }),
       f('createdBy', 'Created by', 'text', { listColumn: false, sortOrder: 65 }),
       f('reviewedBy', 'Reviewed by', 'text', { listColumn: false, sortOrder: 70 }),
@@ -1447,7 +1516,7 @@ f('serviceLine', 'Service line', 'select', {
       f('dueBack', 'Due back', 'date', { listColumn: true, sortOrder: 100 }),
       f('transmittal', 'Transmittal', 'text', { listColumn: false, sortOrder: 110 }),
       f('status', 'Status', 'status', {
-        options: ['WIP', 'Internal review', 'In client review', 'Awaiting review', 'Issued', 'Overdue', 'Approved', 'IFC', 'AFC', 'Returned', 'Superseded', 'Withdrawn'],
+        options: ['WIP', 'Requesting', 'In client review', 'Awaiting review', 'Issued', 'Overdue', 'Approved', 'Rejected', 'IFC', 'AFC', 'Returned', 'Superseded', 'Withdrawn'],
         required: true, defaultValue: 'WIP', align: 'right', listColumn: true, sortOrder: 120,
       }),
       f('file', 'Upload document', 'file', { listColumn: true, sortOrder: 22 }),
@@ -2273,7 +2342,7 @@ f('serviceLine', 'Service line', 'select', {
       f('valueChange', 'Value change (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 30 }),
       f('originalApprover', 'Original PO approver', 'text', { required: true, listColumn: true, sortOrder: 40 }),
       f('status', 'Status', 'status', {
-        options: ['Raised', 'Under approval', 'Approved', 'Rejected'],
+        options: ['Raised', 'Under approval', 'Returned', 'Approved', 'Rejected'],
         required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 50,
       }),
     ],
@@ -2299,7 +2368,7 @@ f('serviceLine', 'Service line', 'select', {
       }),
       f('grnRef', 'Linked GRN', 'text', { listColumn: true, sortOrder: 40 }),
       f('status', 'Status', 'status', {
-        options: ['Raised', 'Under approval', 'Approved', 'Rejected', 'Paid'],
+        options: ['Raised', 'Under approval', 'Returned', 'Approved', 'Rejected', 'Paid'],
         required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 50,
       }),
     ],
@@ -2324,15 +2393,45 @@ f('serviceLine', 'Service line', 'select', {
         required: true, defaultValue: 'No', listColumn: true, sortOrder: 30,
       }),
       f('status', 'Status', 'status', {
-        options: ['Raised', 'Under approval', 'Approved', 'Rejected'],
+        options: ['Raised', 'Under approval', 'Returned', 'Approved', 'Rejected'],
         required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 40,
       }),
     ],
   },
 
-  // SOP/PROC/CBG/001 Addendum A: pre-dispatch inspection (dispatch_clearances)
-  // was a vendor-side activity and was deleted from the buyer portal. Seed-sync
-  // prunes the orphaned register path on boot; existing rows stay as history.
+  // Pre-dispatch inspection (MDDC): the client re-added it to the approval
+  // matrix — QA/QC inspects at the vendor works, then the PM clears the
+  // dispatch. The register was revived alongside the chain (it was deleted
+  // in SOP/PROC/CBG/001 Addendum A, then brought back): Open is the
+  // pre-chain word, Requesting the in-flight word the chain stamps, Cleared
+  // the approved outcome, Rejected the rejected one.
+  {
+    key: 'dispatch_clearances',
+    label: 'Pre-dispatch inspection',
+    description:
+      'Pre-dispatch inspection at the vendor works: QA/QC inspects, then the PM approves the dispatch clearance (MDDC).',
+    permissionModule: 'quality',
+    suite: 'epc',
+    icon: 'send',
+    refPrefix: 'MDDC',
+    titleField: 'item',
+    fields: [
+      f('item', 'Item / description', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('vendor', 'Vendor', 'select', {
+        required: true, listColumn: true, sortOrder: 20,
+        optionsFrom: 'vendor_master',
+      }),
+      f('inspectionDate', 'Inspection date', 'date', { required: true, listColumn: true, sortOrder: 30 }),
+      f('inspector', 'Inspector', 'text', { listColumn: true, sortOrder: 40 }),
+      f('result', 'Inspection result', 'text', { listColumn: false, sortOrder: 50 }),
+      f('remark', 'Remark', 'textarea', { listColumn: false, sortOrder: 60 }),
+      f('report', 'Inspection report', 'file', { listColumn: false, sortOrder: 70 }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'Requesting', 'Cleared', 'Rejected'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+    ],
+  },
 
   // ── PMC suite: the control registers of the KEC PMC Rev 0 scope (PDF §6) ──
   // Every register is project-scoped: the row carries the projectId, and the
@@ -3009,6 +3108,41 @@ f('serviceLine', 'Service line', 'select', {
       }),
     ],
   },
+  {
+    // Matrix row 7: a scope or design variation. PM reviews, commercial /
+    // finance checks the impact, management sanctions. The chain is
+    // role-driven (no amount band), so every variation row runs all three
+    // steps. Raised is the pre-chain word, Under approval the in-flight
+    // word the chain stamps, Approved / Rejected the outcomes.
+    key: 'variation',
+    label: 'Variations',
+    description:
+      'Scope or design variations: PM and commercial / finance review, management sanction.',
+    permissionModule: 'project',
+    suite: 'epc',
+    icon: 'git-branch',
+    refPrefix: 'VAR',
+    titleField: 'title',
+    fields: [
+      f('title', 'Variation', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('variationType', 'Type', 'select', {
+        options: ['Scope', 'Design', 'Both'],
+        required: true, defaultValue: 'Scope', listColumn: true, sortOrder: 20,
+      }),
+      f('wbsRef', 'WBS / activity ref', 'text', { listColumn: true, sortOrder: 30 }),
+      f('description', 'Description / impact', 'textarea', { required: true, listColumn: false, sortOrder: 40 }),
+      f('value', 'Value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 50 }),
+      f('timeImpactDays', 'Time impact (days)', 'number', { min: 0, align: 'right', listColumn: true, sortOrder: 60 }),
+      f('raisedBy', 'Raised by', 'text', { required: true, listColumn: true, sortOrder: 70 }),
+      f('raisedOn', 'Raised on', 'date', { listColumn: true, sortOrder: 80 }),
+      f('sanctionedBy', 'Sanctioned by', 'text', { listColumn: false, sortOrder: 90 }),
+      f('sanctionedOn', 'Sanctioned on', 'date', { listColumn: false, sortOrder: 100 }),
+      f('status', 'Status', 'status', {
+        options: ['Raised', 'Under approval', 'Approved', 'Rejected'],
+        required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 110,
+      }),
+    ],
+  },
 
   {
     key: 'final_accounts',
@@ -3096,6 +3230,14 @@ f('serviceLine', 'Service line', 'select', {
       f('owner', 'Operator / owner', 'text', { listColumn: true, sortOrder: 50 }),
       f('purchaseCost', 'Cost (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 60 }),
       f('bookValue', 'Book value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 70 }),
+      // W5 (CR-33): the equipment master drives the preventive loop. A PM
+      // frequency on the asset is what the engine turns into auto-scheduled
+      // preventive work orders on the maintenance schedule.
+      f('pmFrequency', 'PM frequency', 'select', {
+        options: ['None', 'Monthly', 'Quarterly', 'Six-monthly', 'Yearly'],
+        defaultValue: 'None', listColumn: true, sortOrder: 72,
+      }),
+      f('nextPmDate', 'Next PM due', 'date', { listColumn: true, sortOrder: 73 }),
       f('status', 'Status', 'status', {
         options: ['Running', 'Idle', 'Under repair', 'Written off', 'Disposed', 'Sold'],
         required: true, defaultValue: 'Running', align: 'right', listColumn: true, sortOrder: 80,
@@ -3114,6 +3256,10 @@ f('serviceLine', 'Service line', 'select', {
     titleField: 'assetName',
     fields: [
       f('assetName', 'Asset', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      // W5: the equipment row this schedule belongs to. Auto-created PM work
+      // orders carry it so the next occurrence can be scheduled off the
+      // asset's own frequency.
+      f('assetRef', 'Asset ref', 'text', { listColumn: false, sortOrder: 12 }),
       f('type', 'Type', 'select', {
         options: ['Preventive', 'Corrective', 'Inspection', 'Breakdown'],
         required: true, listColumn: true, sortOrder: 20,
@@ -3124,9 +3270,97 @@ f('serviceLine', 'Service line', 'select', {
       f('labourCost', 'Labour (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 60 }),
       f('partsCost', 'Parts (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 70 }),
       f('totalCost', 'Total (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 80 }),
+      // W5: breakdown and RCA columns. The maintenance screen's third panel
+      // reads these; completion of a breakdown row is where the RCA closes.
+      f('failure', 'Failure / symptom', 'text', { listColumn: false, sortOrder: 85 }),
+      f('downtimeHrs', 'Downtime (hrs)', 'number', { align: 'right', min: 0, listColumn: false, sortOrder: 86 }),
+      f('rcaStatus', 'RCA status', 'select', {
+        options: ['Not started', 'In progress', 'Closed'],
+        defaultValue: 'Not started', listColumn: false, sortOrder: 87,
+      }),
       f('status', 'Status', 'status', {
         options: ['Scheduled', 'In progress', 'Completed', 'Cancelled', 'Overdue'],
         required: true, defaultValue: 'Scheduled', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+  {
+    // W5 (CR-32): the shift log behind /om/operations. One row per shift with
+    // per-process readings, the operator log entry and shift-close details.
+    // No approval chain: an operations record, not a gate.
+    key: 'om_shifts',
+    label: 'Shift log',
+    description:
+      'One record per shift: feedstock, digestion, gas treatment, upgradation and CBG dispatch, plus any abnormality the operator logs.',
+    permissionModule: 'omops',
+    suite: 'om',
+    icon: 'clipboard',
+    refPrefix: 'SHF',
+    titleField: 'shift',
+    fields: [
+      f('shift', 'Shift', 'select', {
+        options: ['A (08:00–16:00)', 'B (16:00–24:00)', 'C (00:00–08:00)'],
+        required: true, listColumn: true, sortOrder: 10,
+      }),
+      f('date', 'Date', 'date', { required: true, listColumn: true, sortOrder: 20 }),
+      f('operator', 'Operator on duty', 'text', { required: true, listColumn: true, sortOrder: 30 }),
+      f('feedstockMT', 'Feedstock received (MT)', 'number', { min: 0, align: 'right', listColumn: true, sortOrder: 40 }),
+      f('feedstockTS', 'TS %', 'percent', { min: 0, max: 100, align: 'right', listColumn: false, sortOrder: 50 }),
+      f('digesterTemp', 'Digester temp (°C)', 'number', { align: 'right', listColumn: true, sortOrder: 60 }),
+      f('digesterPH', 'Digester pH', 'number', { align: 'right', listColumn: false, sortOrder: 70 }),
+      f('gasCH4', 'Raw CH₄ %', 'percent', { min: 0, max: 100, align: 'right', listColumn: true, sortOrder: 80 }),
+      f('gasH2S', 'H₂S (ppm)', 'number', { min: 0, align: 'right', listColumn: true, sortOrder: 90 }),
+      f('cbgProducedKg', 'CBG produced (kg)', 'number', { min: 0, align: 'right', listColumn: true, sortOrder: 100 }),
+      f('availability', 'Availability %', 'percent', { min: 0, max: 100, align: 'right', listColumn: true, sortOrder: 110 }),
+      f('abnormalities', 'Abnormalities / operator log', 'textarea', { listColumn: false, sortOrder: 120 }),
+      f('closingRemarks', 'Closing remarks', 'text', { listColumn: false, sortOrder: 130 }),
+      f('closedBy', 'Closed by', 'text', { listColumn: false, sortOrder: 140 }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'In progress', 'Closed', 'Cancelled'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 150,
+      }),
+    ],
+  },
+  {
+    // W5 (CR-32): the lab / gas-test register. A sample taken on plant or
+    // product, the reading against spec, and the reported outcome. The live
+    // O&M lab screen reads this register; no approval chain on it.
+    key: 'om_lab_tests',
+    label: 'Lab tests',
+    description:
+      'Lab and gas-test samples: parameter, source, reading against spec, and the reported result.',
+    permissionModule: 'quality',
+    suite: 'om',
+    icon: 'list',
+    refPrefix: 'LAB',
+    titleField: 'testType',
+    fields: [
+      f('testType', 'Test type', 'select', {
+        options: ['Gas quality', 'Raw biogas', 'CBG', 'Water', 'Media', 'pH', 'Other'],
+        required: true, listColumn: true, sortOrder: 10,
+      }),
+      f('parameter', 'Parameter', 'select', {
+        options: ['CH₄', 'H₂S', 'CO₂', 'Moisture', 'pH', 'Total solids', 'Other'],
+        required: true, listColumn: true, sortOrder: 20,
+      }),
+      f('source', 'Sample source', 'select', {
+        options: ['Digester', 'Gas treatment', 'Upgrader', 'CBG tank', 'Other'],
+        listColumn: true, sortOrder: 30,
+      }),
+      f('sampleDate', 'Sample date', 'date', { required: true, listColumn: true, sortOrder: 40 }),
+      f('testedBy', 'Tested by', 'text', { listColumn: true, sortOrder: 50 }),
+      f('instrument', 'Instrument / method', 'text', { listColumn: false, sortOrder: 60 }),
+      f('reading', 'Reading', 'number', { align: 'right', listColumn: true, sortOrder: 70 }),
+      f('unit', 'Unit', 'text', { listColumn: false, sortOrder: 80 }),
+      f('spec', 'Spec / limit', 'text', { listColumn: true, sortOrder: 90 }),
+      f('result', 'Result', 'select', {
+        options: ['Within spec', 'Out of spec', 'Pending'],
+        defaultValue: 'Pending', listColumn: true, sortOrder: 100,
+      }),
+      f('remarks', 'Remarks', 'textarea', { listColumn: false, sortOrder: 110 }),
+      f('status', 'Status', 'status', {
+        options: ['Open', 'In progress', 'Reported', 'Closed'],
+        required: true, defaultValue: 'Open', align: 'right', listColumn: true, sortOrder: 120,
       }),
     ],
   },

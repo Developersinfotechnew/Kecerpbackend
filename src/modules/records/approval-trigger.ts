@@ -1,6 +1,7 @@
 import { logger } from '../../core/logger/index.js';
 import type { IRecord } from './record.model.js';
 import { start } from '../workflow/workflow.service.js';
+import { DataRecord } from './record.model.js';
 import type { Priority } from '../workflow/approval-instance.model.js';
 
 /**
@@ -40,15 +41,33 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     amountField: 'amount',
     toRupees: 100_000,
   },
+  // An RA bill's amount is its gross (₹L): the band filters the Finance /
+  // Management step off the bill value, not an absent 'value' field.
   ra_bills: {
     workflowKey: 'ra_bill',
-    amountField: 'value',
+    amountField: 'gross',
     toRupees: 100_000,
   },
   // A permit has no monetary value. The chain is role-driven; the amount
   // resolves to 0 and every band with minAmount 0 applies.
   hse_permits: {
     workflowKey: 'hse_permit',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // Matrix row 5: a material issue slip. The store / site confirms the
+  // issue, then the PM approves it. No rupee amount — the chain is
+  // role-driven at 0, so every row runs both steps.
+  material_issue: {
+    workflowKey: 'material_issue',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // Matrix row 10: the handover acceptance gate. PM review, management
+  // sign-off, then the client's own acknowledgment. No rupee amount — the
+  // chain is role-driven at 0.
+  handover_acceptance: {
+    workflowKey: 'handover_approval',
     amountField: 'value',
     toRupees: 0,
   },
@@ -69,6 +88,22 @@ const TRIGGERS: Record<string, TriggerSpec> = {
   // Performance test: engineer records, client witnesses, PM accepts.
   performance_tests: {
     workflowKey: 'performance_test',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // Pre-dispatch inspection (MDDC): QA/QC inspects at the vendor works,
+  // then the PM approves the dispatch clearance. No rupee amount; the chain
+  // is role-driven at 0.
+  dispatch_clearances: {
+    workflowKey: 'pre_dispatch_inspection',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // Document publication (CR-18): compliance reviews the controlled
+  // document, then the PM approves every publication row. No rupee amount —
+  // the chain is role-driven at 0.
+  document_publication: {
+    workflowKey: 'document_publication',
     amountField: 'value',
     toRupees: 0,
   },
@@ -97,6 +132,14 @@ const TRIGGERS: Record<string, TriggerSpec> = {
   // approval rewrites the project's enabledStages.
   scope_change: {
     workflowKey: 'scope_change_approval',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // Matrix row 7: a scope or design variation. PM -> commercial / finance
+  // impact check -> management sanction. No rupee amount; the chain is
+  // role-driven at 0, so every variation row runs all three steps.
+  variation: {
+    workflowKey: 'variation_approval',
     amountField: 'value',
     toRupees: 0,
   },
@@ -150,6 +193,31 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     workflowKey: 'raise_po',
     amountField: 'value',
     toRupees: 100_000,
+  },
+  // Client matrix 18.1, row 6: every DSR report runs the two-step chain —
+  // site engineer, then PM. No rupee amount (role-driven); a DSR carries no
+  // value field the band could ride on.
+  dsr_entries: {
+    workflowKey: 'dsr_approval',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // Client log: the commissioning test raise must park in the approval
+  // queues. Site engineer raises the test record; the chain is
+  // commissioning_approval (lead check -> PM review -> client sign-off).
+  // The record carries no rupee value, so the chain is role-driven at 0.
+  commissioning_tests: {
+    workflowKey: 'commissioning_approval',
+    amountField: 'value',
+    toRupees: 0,
+  },
+  // GRN posting: a goods receipt is raised against a PO, the store keeper
+  // posts it, then the PM accepts the receipt. No rupee band — a role
+  // chain, so every GRN row runs the same two steps.
+  goods_receipts: {
+    workflowKey: 'goods_receipt',
+    amountField: 'value',
+    toRupees: 0,
   },
 };
 
@@ -216,6 +284,116 @@ export async function startApprovalForRecord(
       await record.save();
     }
 
+    // A purchase order in its matrix-row-4 chain reads Pending approval the
+    // moment it opens, so a parked row tells you it is with a reviewer.
+    if (result.id && typeKey === 'purchase_orders') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Pending approval' };
+      await record.save();
+    }
+
+    // A commissioning test in its chain reads In progress, the register's
+    // own word for a test that is under review (Not started is the pre-chain
+    // word).
+    if (result.id && typeKey === 'commissioning_tests') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'In progress' };
+      await record.save();
+    }
+
+    // A DCI row in its release chain reads Requesting, the register's
+    // in-flight word while any internal step holds it (WIP is the
+    // pre-chain word; In client review is the client-step word).
+    if (result.id && typeKey === 'dci_documents') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Requesting' };
+      await record.save();
+    }
+
+    // A DSR row in its two-step chain (site engineer -> PM) reads Requesting
+    // the moment it opens, so the row shows it is parked with the chain
+    // instead of the pre-chain WIP word.
+    if (result.id && typeKey === 'dsr_entries') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Requesting' };
+      await record.save();
+    }
+
+    // A performance test in its witness chain reads In progress the moment
+    // it opens — the register's in-flight word (Not started is pre-chain).
+    if (result.id && typeKey === 'performance_tests') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'In progress' };
+      await record.save();
+    }
+
+    // A purchase requirement in its approval chain moves its stage to
+    // Commercial approval the moment it opens: the in-flight stage, one run
+    // below the Mgmt approval stage that approval sets. Site requirement is
+    // the pre-chain stage.
+    if (result.id && typeKey === 'purchase_requirements') {
+      record.data = { ...(record.data as Record<string, unknown>), stage: 'Commercial approval' };
+      await record.save();
+    }
+
+    // A pre-dispatch inspection (MDDC) in its QA/QC -> PM chain reads
+    // Requesting the moment it opens — the register's in-flight word
+    // (Open is the pre-chain word).
+    if (result.id && typeKey === 'dispatch_clearances') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Requesting' };
+      await record.save();
+    }
+
+    // A document publication in its compliance -> PM chain reads Requesting
+    // the moment it opens — the register's in-flight word (Open is the
+    // pre-chain word).
+    if (result.id && typeKey === 'document_publication') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Requesting' };
+      await record.save();
+    }
+
+    // A handover acceptance row in its PM / management / client chain reads
+    // Ready for acceptance the moment it opens — the register's own in-flight
+    // word, as distinct from the In progress work word.
+    if (result.id && typeKey === 'handover_acceptance') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Ready for acceptance' };
+      await record.save();
+    }
+
+    // A material issue slip in its two-step chain (store / site -> PM)
+    // reads Requesting the moment it opens, so the row shows it is parked
+    // with the chain instead of the pre-chain Open word.
+    if (result.id && typeKey === 'material_issue') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Requesting' };
+      await record.save();
+    }
+
+    // Client onboarding in its commercial / CEO chain reads Under approval
+    // the moment it opens — the register's own in-flight word.
+    if (result.id && typeKey === 'onboarding') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
+      await record.save();
+    }
+
+    // A scope change in its commercial / CEO chain, and a variation in its
+    // PM / commercial / management chain, both read Under approval the
+    // moment they open — the shared in-flight word (Raised is pre-chain).
+    if (result.id && (typeKey === 'scope_change' || typeKey === 'variation')) {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
+      await record.save();
+    }
+
+    // An NCR / CAR in its corrective-action closure chain reads In progress
+    // while the action is being verified, as distinct from the pre-chain
+    // Open word.
+    if (result.id && typeKey === 'ncr_register') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'In progress' };
+      await record.save();
+    }
+
+    // An RFI in its closure chain (owner answer -> PM review -> raiser
+    // closure) reads Answered the moment it opens: the owner has answered,
+    // the review is in flight (Open is the pre-chain word).
+    if (result.id && typeKey === 'rfi_register') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Answered' };
+      await record.save();
+    }
+
     logger.info(
       { ref: record.ref, workflowKey: spec.workflowKey, status: result.status, totalSteps: result.totalSteps },
       'record approval chain started',
@@ -225,4 +403,110 @@ export async function startApprovalForRecord(
     logger.warn({ ref: record.ref, workflowKey: spec.workflowKey, err: String(err) }, 'failed to start approval chain');
     return '';
   }
+}
+
+/**
+ * Manual send: opens the chain a register maps to, without knowing the key.
+ * Used by the "Send for approval" button on rows whose trigger missed them
+ * (created before the trigger existed, or the server restarted mid-session).
+ * Returns '' when the register has no trigger mapping — not an error, the
+ * caller just shows no button.
+ */
+export async function startChainForRecord(
+  typeKey: string,
+  record: Pick<IRecord, 'ref' | 'data' | 'projectId'>,
+  actor: { id: string; email: string },
+): Promise<{ id: string; status: string; totalSteps: number }> {
+  const spec = TRIGGERS[typeKey];
+  if (!spec) return { id: '', status: 'none', totalSteps: 0 };
+
+  const raw = record.data?.[spec.amountField];
+  const amount = (typeof raw === 'number' ? raw : Number(raw ?? 0)) * spec.toRupees;
+  const safeAmount = Number.isFinite(amount) && amount >= 0 ? amount : 0;
+
+  const result = await start({
+    workflowKey: spec.workflowKey,
+    entity: typeKey,
+    entityId: record.ref,
+    projectId: record.projectId ? String(record.projectId) : null,
+    amount: safeAmount,
+    requestedBy: actor.id,
+    requestedByEmail: actor.email,
+    priority: recordPriority(record),
+  });
+
+  // Same status stamps the live trigger path applies.
+  if (result.id && ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(typeKey)) {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Under approval' } },
+    ).exec();
+  } else if (result.id && typeKey === 'purchase_orders') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Pending approval' } },
+    ).exec();
+  } else if (result.id && typeKey === 'commissioning_tests') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'In progress' } },
+    ).exec();
+  } else if (result.id && typeKey === 'dci_documents') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Requesting' } },
+    ).exec();
+  } else if (result.id && typeKey === 'dsr_entries') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Requesting' } },
+    ).exec();
+  } else if (result.id && typeKey === 'handover_acceptance') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Ready for acceptance' } },
+    ).exec();
+  } else if (result.id && typeKey === 'material_issue') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Requesting' } },
+    ).exec();
+  } else if (result.id && typeKey === 'performance_tests') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'In progress' } },
+    ).exec();
+  } else if (result.id && typeKey === 'purchase_requirements') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.stage': 'Commercial approval' } },
+    ).exec();
+  } else if (result.id && typeKey === 'onboarding') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Under approval' } },
+    ).exec();
+  } else if (result.id && typeKey === 'ncr_register') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'In progress' } },
+    ).exec();
+  } else if (result.id && typeKey === 'rfi_register') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Answered' } },
+    ).exec();
+  } else if (result.id && typeKey === 'document_publication') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Requesting' } },
+    ).exec();
+  } else if (result.id && (typeKey === 'scope_change' || typeKey === 'variation')) {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Under approval' } },
+    ).exec();
+  }
+
+  return result;
 }

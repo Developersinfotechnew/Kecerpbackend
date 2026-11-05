@@ -33,7 +33,6 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     steps: [
       { order: 1, name: 'PM / PMO review', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Authorized management sign-off', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 3, name: 'CEO approval', role: 'ceo', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -140,11 +139,6 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
       { order: 1, name: 'Engineering submit', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Commercial review', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 3, name: 'PM / authorized management sanction', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
-      // CR-04: the client approves before release. The engineer reviews the
-      // figures, management gives the final sanction. The per-project switch
-      // (clientApprovalsEnabled) lifts both steps when the portal is off.
-      { order: 4, name: 'Client technical review', role: 'clientengineer', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 5, name: 'Client approval / final sanction', role: 'clientmgmt', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -153,12 +147,13 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     key: 'purchase_requirement',
     label: 'PR approval',
     description: 'Procurement raises a PR. Commercial/Finance reviews first, then PM, then Management by value.',
-    entity: 'purchase_requirement',
+    entity: 'purchase_requirements',
     steps: [
-      { order: 1, name: 'Commercial / Finance review', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      // Matrix row 3: Requester -> PM -> Procurement/Management. The requester
+      // is the site engineer who raises the material requirement.
+      { order: 1, name: 'Requester (site engineer)', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'PM review', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 3, name: 'Procurement / Management award', role: 'procurement', minAmount: 1_000_000, maxAmount: 0, parallel: false },
-      { order: 4, name: 'Director sanction', role: 'pmcdirector', minAmount: 10_000_000, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Procurement / Management', role: 'procurement', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -167,10 +162,13 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     key: 'po_approval',
     label: 'PO approval',
     description: 'Purchase order raised by procurement. Escalates Commercial then Management.',
-    entity: 'po',
+    entity: 'purchase_orders',
     steps: [
-      { order: 1, name: 'Commercial / Finance review', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 2, name: 'Authorized approver', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+      // Matrix row 4: Procurement -> Commercial/Finance -> Authorized
+      // approver, the PMC director.
+      { order: 1, name: 'Procurement', role: 'procurement', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Commercial / Finance', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Authorized approver (PMD)', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -178,22 +176,31 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
   {
     key: 'material_issue',
     label: 'Material issue',
-    description: 'Issue from store. PM approves above-BOQ issues.',
+    description: 'Issue from store. Store/site confirms, then the PM approves the issue.',
     entity: 'material_issue',
     steps: [
       { order: 1, name: 'Store / site confirmation', role: 'storekeeper', minAmount: 0, maxAmount: 0, parallel: false },
-      // CR-18: PLACEHOLDER minAmount: 1 (₹ rupees) — PM step applies to every
-      // non-zero amount. No record type opens this chain yet, so the value is
-      // dormant; confirm KEC's actual PM-sanction threshold for material issue
-      // with the client and set it here (rupees) when wiring the trigger.
-      { order: 2, name: 'PM approval where required', role: 'projectmanager', minAmount: 1, maxAmount: 0, parallel: false },
+      // CR-18 resolved: KEC confirmed the PM approval applies to every
+      // material issue row, so the chain is role-driven at band 0.
+      { order: 2, name: 'Site / PM approval where required', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
   // ── Matrix row 6: DSR ─────────────────────────────────────────────────
-  // DSR is a record, not a request — the site engineer logs the day, no
-  // approval chain runs on it. The orphan dsr_approval chain was removed;
-  // seed-sync deactivates it on boot.
+  // Client matrix 18.1: the DSR does carry a minimum chain — the site
+  // engineer submits the day's report, the PM approves it. (The earlier
+  // "DSR is a record" note stood until the client's matrix said otherwise;
+  // the matrix now governs.)
+  {
+    key: 'dsr_approval',
+    label: 'DSR approval',
+    description: 'Daily site report: site engineer submits, project manager approves.',
+    entity: 'dsr',
+    steps: [
+      { order: 1, name: 'Site engineer', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Project manager', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
 
   // ── Matrix row 7: Variation ───────────────────────────────────────────
   {
@@ -205,9 +212,6 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
       { order: 1, name: 'PM review', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Commercial / Finance impact check', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 3, name: 'Management sanction', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
-      // CR-04: client approval of the variation; cost and time impact are
-      // shown on the item. Skipped when the project's client switch is off.
-      { order: 4, name: 'Client approval (cost & time impact)', role: 'clientmgmt', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -218,12 +222,9 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     description: 'Running account bill from contractor. Multi-stage by value.',
     entity: 'ra_bill',
     steps: [
-      { order: 1, name: 'Site measurement verification', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 2, name: 'Commercial review', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
-      // CR-04: the client certifies the site measurement before the bill is
-      // released. Without certification the release step never opens.
-      { order: 3, name: 'Client measurement certification', role: 'clientengineer', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 4, name: 'Finance / Management release', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 1, name: 'Site / PM', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Commercial', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Finance / Management', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -247,7 +248,7 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     key: 'handover_approval',
     label: 'Handover approval',
     description: 'O&M handover. PM and management review before client sign-off.',
-    entity: 'handover',
+    entity: 'handover_acceptance',
     steps: [
       { order: 1, name: 'PM review', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Management sign-off', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
@@ -275,9 +276,14 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     key: 'goods_receipt',
     label: 'Goods receipt',
     description: 'GRN posting against a purchase order.',
-    entity: 'goods_receipt',
+    entity: 'goods_receipts',
     steps: [
       { order: 1, name: 'Store keeper posts GRN', role: 'storekeeper', minAmount: 0, maxAmount: 0, parallel: false },
+      // The PM step is the one that books the receipt: approval closes the
+      // chain, syncRecordStatus flips the GRN to Accepted, and the PO
+      // roll-up counts it toward the PO's received quantity (and closes the
+      // PO when fully received).
+      { order: 2, name: 'PM accepts receipt', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -285,16 +291,13 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
   {
     key: 'document_publication',
     label: 'Document publication',
-    description: 'Publish a controlled document to its distribution list.',
-    entity: 'document',
+    description: 'Publish a controlled document to its distribution list. Compliance reviews, the PM approves every publication.',
+    entity: 'document_publication',
     steps: [
       { order: 1, name: 'Compliance review', role: 'compliance', minAmount: 0, maxAmount: 0, parallel: false },
-      // CR-18: PLACEHOLDER minAmount: 1 (₹ rupees) — PM step applies to every
-      // non-zero amount. No record type opens this chain yet, so the value is
-      // dormant; confirm KEC's actual PM-sanction threshold for document
-      // publication with the client and set it here (rupees) when wiring the
-      // trigger.
-      { order: 2, name: 'PM approves publication', role: 'projectmanager', minAmount: 1, maxAmount: 0, parallel: false },
+      // CR-18 resolved: KEC confirmed the PM approval applies to every
+      // publication row, so the chain is role-driven at band 0.
+      { order: 2, name: 'PM approves publication', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -306,7 +309,7 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     key: 'ncr_closure',
     label: 'NCR / CAR closure',
     description: 'Corrective action verification before an NCR or CAR is closed.',
-    entity: 'ncr',
+    entity: 'ncr_register',
     steps: [
       { order: 1, name: 'QA/QC verification', role: 'compliance', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'PM acceptance', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
@@ -321,7 +324,7 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     key: 'itp_hold_point',
     label: 'ITP hold point sign-off',
     description: 'Inspection and test plan hold point: inspect, client witness, director sign-off.',
-    entity: 'itp',
+    entity: 'itp_plans',
     steps: [
       { order: 1, name: 'QA/QC inspection', role: 'compliance', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Client witness', role: 'clientengineer', minAmount: 0, maxAmount: 0, parallel: false },
@@ -333,10 +336,20 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
   // CR-17: the client witnesses each guarantee parameter, then the PM
   // accepts the result. No amount band; role-driven.
   {
+    key: 'pre_dispatch_inspection',
+    label: 'Pre-dispatch inspection',
+    description: 'QA/QC inspection at the vendor works, then PM approval to dispatch clearance (MDDC).',
+    entity: 'dispatch_clearances',
+    steps: [
+      { order: 1, name: 'QA/QC inspection at vendor works', role: 'compliance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'PM approval', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+  {
     key: 'performance_test',
     label: 'Performance test witness',
     description: 'Guarantee parameter test: engineer records the result, client witnesses, PM accepts.',
-    entity: 'performance_test',
+    entity: 'performance_tests',
     steps: [
       { order: 1, name: 'Engineering test record', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Client witness', role: 'clientengineer', minAmount: 0, maxAmount: 0, parallel: false },
@@ -388,7 +401,7 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     key: 'milestone_certification',
     label: 'Milestone completion & certification',
     description: 'Milestone complete: PM evidences, PMC director confirms, client certifies. Certified milestones move payment to Due.',
-    entity: 'milestone',
+    entity: 'schedule_milestones',
     steps: [
       { order: 1, name: 'PM completion claim (evidence)', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'PMC director confirmation', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
@@ -420,7 +433,7 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     key: 'rfi_closure',
     label: 'RFI closure',
     description: 'RFI answer and closure: owner answers, PM reviews, raiser closes.',
-    entity: 'rfi',
+    entity: 'rfi_register',
     steps: [
       { order: 1, name: 'Owner answer', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'PM review of response', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
@@ -435,7 +448,7 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     key: 'hse_permit',
     label: 'HSE permit to work',
     description: 'Permit to work clearance before high-risk activity begins.',
-    entity: 'hse_permit',
+    entity: 'hse_permits',
     steps: [
       { order: 1, name: 'PM review of controls', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Management sanction', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },

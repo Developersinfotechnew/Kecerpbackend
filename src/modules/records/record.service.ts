@@ -1,5 +1,7 @@
 import { Types } from 'mongoose';
 
+import { ApprovalInstance } from '../workflow/approval-instance.model.js';
+
 import { logger } from '../../core/logger/index.js';
 import { errors } from '../../core/errors/index.js';
 import type { IRecord } from './record.model.js';
@@ -327,9 +329,16 @@ export async function listRecords(
     deletedAt: null,
   };
 
+  // Company-wide reference registers list in full even for scoped callers:
+  // their rows feed optionsFrom datalists on every project's forms, so a
+  // project clause would empty the vendor pick list for any user whose
+  // projectIds do not cover the vendor row's project. Create/update of these
+  // rows still goes through the normal guards.
+  const GLOBAL_LIST_KEYS = new Set(['vendor_master']);
+
   // Scope is skipped only for a global type the caller may see in full. A
   // scoped caller still gets the project clause.
-  if (!scope.all) {
+  if (!scope.all && !GLOBAL_LIST_KEYS.has(type.key)) {
     Object.assign(filter, scopeClause(scope));
   }
 
@@ -414,7 +423,7 @@ const DECISION_STATUS_MAP: Record<string, Record<string, string[]>> = {
     approved: ['Approved', 'IFC', 'AFC'],
     'approved_with_comments': ['Approved', 'IFC', 'AFC'],
     returned: ['Returned'],
-    rejected: ['Returned'],
+    rejected: ['Rejected'],
   },
   as_built: {
     approved: ['Client accepted'],
@@ -571,7 +580,7 @@ const LOCKED_DECISIONS = new Set(['Approved', 'Approved with comments', 'Returne
  * fully received; a shortfall leaves it open for the balance to be received
  * or the PO to be closed manually.
  */
-async function syncPoFromGrn(record: IRecord): Promise<void> {
+export async function syncPoFromGrn(record: IRecord): Promise<void> {
   const data = record.data as Record<string, unknown>;
   const poRef = String(data.poRef ?? '').trim();
   if (!poRef) return;
@@ -651,6 +660,171 @@ function assertNcrCapaComplete(typeKey: string, data: Record<string, unknown>): 
   if (missing.length === 0) return;
   throw errors.validation(
     `The NCR cannot be closed without its corrective actions. Record: ${missing.join(', ')}.`,
+  );
+}
+
+/**
+ * An approved record is frozen. The approval chain is the record's
+ * lifecycle: once the chain resolves to `approved`, the row is a settled
+ * fact — nobody edits or deletes it, on any screen, by any user. A
+ * correction is a new record (a new row, its own chain), not a rewrite.
+ * Pending, rejected and cancelled records stay editable: they are still
+ * moving through the chain.
+ */
+/**
+ * W5 (CR-33): the preventive-maintenance loop.
+ *
+ * The equipment master owns the frequency; the maintenance schedule owns
+ * the work. Two edges close the circle:
+ *
+ * 1. An asset that gets a PM frequency (create or edit) auto-generates
+ *    its first preventive work order on the schedule, due one cycle out,
+ *    and keeps the asset's "Next PM due" honest.
+ * 2. Completing a preventive work order that carries the asset ref rolls
+ *    the clock forward by one cycle and books the next order — a PM can
+ *    never slip unnoticed because the previous one was done.
+ *
+ * Work orders the operator raises by hand (no asset ref) are untouched;
+ * the loop only drives orders it creates itself.
+ */
+const PM_FREQUENCY_DAYS: Record<string, number> = {
+  Monthly: 30,
+  Quarterly: 91,
+  'Six-monthly': 182,
+  Yearly: 365,
+};
+
+function addDays(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+async function scheduleFirstPm(asset: IRecord): Promise<void> {
+  const data = asset.data as Record<string, unknown>;
+  const freq = String(data.pmFrequency ?? 'None');
+  const days = PM_FREQUENCY_DAYS[freq];
+  if (!days) return;
+
+  // First occurrence: a date the operator set, else one cycle from today.
+  const base =
+    typeof data.nextPmDate === 'string' && data.nextPmDate
+      ? data.nextPmDate
+      : addDays(new Date().toISOString().slice(0, 10), days);
+
+  const open = await DataRecord.findOne({
+    typeKey: 'maintenance_schedule',
+    'data.assetRef': asset.ref,
+    'data.type': 'Preventive',
+    'data.status': { $in: ['Scheduled', 'In progress'] },
+    deletedAt: null,
+  }).exec();
+  if (open) return; // a PM is already queued for this asset
+
+  // Register rows mint their own ref through the type's counter, so the
+  // auto order carries one too — a missing ref would break the backfill's
+  // dedupe key and the register's display.
+  const msType = await RecordType.findOne({ key: 'maintenance_schedule', deletedAt: null }).exec();
+  const seq = await nextSeq('maintenance_schedule');
+  const ref = formatRef(msType?.refPrefix ?? 'MS', seq);
+  const row = await DataRecord.create({
+    typeKey: 'maintenance_schedule',
+    seq,
+    ref,
+    projectId: asset.projectId ?? undefined,
+    data: {
+      assetName: String(data.name ?? asset.ref),
+      assetRef: asset.ref,
+      type: 'Preventive',
+      scheduledDate: base,
+      status: 'Scheduled',
+    },
+    createdBy: asset.createdBy ?? asset.updatedBy,
+    updatedBy: asset.updatedBy ?? asset.createdBy,
+  });
+  try {
+    await DataRecord.updateOne(
+      { _id: asset._id },
+      { $set: { 'data.nextPmDate': base } },
+    ).exec();
+    logger.info({ asset: asset.ref, pmRow: row.ref, due: base }, 'auto-scheduled first PM work order');
+  } catch (err) {
+    logger.warn({ asset: asset.ref, err: String(err) }, 'auto PM scheduling failed');
+  }
+}
+
+async function rollNextPm(scheduleRow: IRecord): Promise<void> {
+  const data = scheduleRow.data as Record<string, unknown>;
+  const assetRef = String(data.assetRef ?? '').trim();
+  if (!assetRef || String(data.type ?? '') !== 'Preventive') return;
+  if (String(data.status ?? '') !== 'Completed') return;
+
+  const asset = await DataRecord.findOne({
+    typeKey: 'assets_register',
+    ref: assetRef,
+    deletedAt: null,
+  }).exec();
+  if (!asset) return;
+  const adata = asset.data as Record<string, unknown>;
+  const days = PM_FREQUENCY_DAYS[String(adata.pmFrequency ?? 'None')];
+  if (!days) return;
+
+  // Roll the asset clock from its current due date (fallback: today), and
+  // book the next preventive order — only if none is open yet.
+  const anchor =
+    typeof adata.nextPmDate === 'string' && adata.nextPmDate
+      ? adata.nextPmDate
+      : new Date().toISOString().slice(0, 10);
+  const nextDue = addDays(anchor, days);
+
+  const open = await DataRecord.findOne({
+    typeKey: 'maintenance_schedule',
+    'data.assetRef': assetRef,
+    'data.type': 'Preventive',
+    'data.status': { $in: ['Scheduled', 'In progress'] },
+    deletedAt: null,
+  }).exec();
+  if (!open) {
+    const msType = await RecordType.findOne({ key: 'maintenance_schedule', deletedAt: null }).exec();
+    const seq = await nextSeq('maintenance_schedule');
+    const ref = formatRef(msType?.refPrefix ?? 'MS', seq);
+    await DataRecord.create({
+      typeKey: 'maintenance_schedule',
+      seq,
+      ref,
+      projectId: asset.projectId ?? undefined,
+      data: {
+        assetName: String(adata.name ?? assetRef),
+        assetRef,
+        type: 'Preventive',
+        scheduledDate: nextDue,
+        status: 'Scheduled',
+      },
+      createdBy: scheduleRow.createdBy ?? scheduleRow.updatedBy,
+      updatedBy: scheduleRow.updatedBy ?? scheduleRow.createdBy,
+    }).catch((err: unknown) =>
+      logger.warn({ assetRef, err: String(err) }, 'auto next-PM creation failed'),
+    );
+  }
+  await DataRecord.updateOne(
+    { _id: asset._id },
+    { $set: { 'data.nextPmDate': nextDue } },
+  ).exec();
+  logger.info({ assetRef, nextDue, queued: !open }, 'PM loop rolled to next occurrence');
+}
+
+async function assertRecordNotApproved(typeKey: string, record: IRecord): Promise<void> {
+  const inst = await ApprovalInstance.findOne({
+    entity: typeKey,
+    entityId: record.ref,
+    status: 'approved',
+    deletedAt: null,
+  })
+    .select('id')
+    .exec();
+  if (!inst) return;
+  throw errors.forbidden(
+    `This record has been approved and is frozen. Editing or deleting it would rewrite an approved fact — a correction is a new record, not a change to this one.`,
   );
 }
 
@@ -746,6 +920,10 @@ export async function createRecord(
   // Material section: a GRN raised against a PO books its received quantity
   // onto the PO and closes the PO for that material once fully received.
   if (type.key === 'goods_receipts') await syncPoFromGrn(created);
+
+  // W5: an equipment row raised with a PM frequency books its first
+  // preventive work order straight onto the maintenance schedule.
+  if (type.key === 'assets_register') await scheduleFirstPm(created);
 
   return created;
 }
@@ -848,6 +1026,9 @@ export async function updateRecord(
   if ('projectId' in input) record.projectId = normaliseId(input.projectId);
   if ('clientId' in input) record.clientId = normaliseId(input.clientId);
 
+  // An approved chain freezes the row for every user, on every route.
+  await assertRecordNotApproved(type.key, record);
+
   record.updatedBy = actor;
   await record.save();
 
@@ -862,6 +1043,12 @@ export async function updateRecord(
   // received quantity and closed state stay truthful to the current GRN rows.
   if (type.key === 'goods_receipts') await syncPoFromGrn(record);
 
+  // W5: the PM loop runs on both edges of the circle. Editing the asset's
+  // frequency (re)schedules its first open order; completing a preventive
+  // order carries the asset's next-due date forward and books the next one.
+  if (type.key === 'assets_register') await scheduleFirstPm(record);
+  if (type.key === 'maintenance_schedule') await rollNextPm(record);
+
   return record;
 }
 
@@ -870,6 +1057,8 @@ export async function softDeleteRecord(record: IRecord, actor: Actor): Promise<v
   if (record.typeKey === 'tasks') {
     assertTaskEditable(record, 'tasks', {});
   }
+  // An approved record is frozen: deletion would rewrite an approved fact.
+  await assertRecordNotApproved(record.typeKey, record);
   record.deletedAt = new Date();
   record.updatedBy = actor;
   await record.save();

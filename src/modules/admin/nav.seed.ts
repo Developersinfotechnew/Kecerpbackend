@@ -426,6 +426,20 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 110,
   },
   {
+    // The raw milestone register. The planning screen shows milestones only
+    // in the CPM/PDF view (read-only); this row is where the milestone
+    // certification chain's Edit/Details and dynamic status live.
+    suite: 'epc',
+    group: 'Execution',
+    path: '/registers/schedule_milestones',
+    label: 'Schedule milestones',
+    icon: 'flag',
+    description: 'Planned milestones against forecast, with owner and progress. Certification chain.',
+    requiredPermission: 'project:view',
+    modules: ['project'],
+    sortOrder: 111,
+  },
+  {
     suite: 'epc',
     group: 'Execution',
     path: '/registers/wbs_register',
@@ -446,6 +460,19 @@ export const NAV_SEED: NavSeed[] = [
     requiredPermission: 'project:view',
     modules: ['project'],
     sortOrder: 112,
+  },
+  {
+    // Matrix row 7: a scope or design variation. PM -> commercial / finance
+    // impact check -> management sanction (role-driven chain).
+    suite: 'epc',
+    group: 'Execution',
+    path: '/registers/variation',
+    label: 'Variations',
+    icon: 'git-branch',
+    description: 'Scope or design variations: PM and commercial / finance review, management sanction.',
+    requiredPermission: 'project:view',
+    modules: ['project'],
+    sortOrder: 113,
   },
   {
     suite: 'epc',
@@ -601,8 +628,19 @@ export const NAV_SEED: NavSeed[] = [
     modules: ['procurement'],
     sortOrder: 217,
   },
-  // SOP/PROC/CBG/001 Addendum A: pre-dispatch inspection is a vendor-side
-  // activity and was removed from the buyer portal, so its nav row went too.
+  // Pre-dispatch inspection (MDDC): revived for the client approval matrix —
+  // QA/QC inspects at the vendor works, the PM clears the dispatch.
+  {
+    suite: 'epc',
+    group: 'Material',
+    path: '/registers/dispatch_clearances',
+    label: 'Pre-dispatch inspection',
+    icon: 'send',
+    description: 'MDDC: QA/QC inspection at vendor works and PM dispatch clearance.',
+    requiredPermission: 'quality:view',
+    modules: ['quality'],
+    sortOrder: 304,
+  },
   {
     suite: 'epc',
     group: 'Commercial',
@@ -782,6 +820,19 @@ export const NAV_SEED: NavSeed[] = [
     requiredPermission: 'dms:view',
     modules: ['dms'],
     sortOrder: 425,
+  },
+  {
+    // CR-18: document publication to the distribution list. Compliance
+    // reviews, the PM approves every publication (role-driven chain).
+    suite: 'epc',
+    group: 'Governance',
+    path: '/registers/document_publication',
+    label: 'Document publication',
+    icon: 'send',
+    description: 'Controlled document releases to the distribution list, with review and PM approval.',
+    requiredPermission: 'dms:view',
+    modules: ['dms'],
+    sortOrder: 426,
   },
   {
     suite: 'epc',
@@ -980,6 +1031,19 @@ export const NAV_SEED: NavSeed[] = [
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
     sortOrder: 302,
+  },
+  {
+    // Matrix row 5: material leaving the store for a site activity. Store /
+    // site confirms, then the PM approves every issue (role-driven chain).
+    suite: 'epc',
+    group: 'Material',
+    path: '/registers/material_issue',
+    label: 'Material issue',
+    icon: 'log-out',
+    description: 'Material issue slips: item, quantity, destination, and the confirming and approving parties.',
+    requiredPermission: 'spares:view',
+    modules: ['spares'],
+    sortOrder: 303,
   },
   {
     suite: 'epc',
@@ -1219,6 +1283,18 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 3010,
   },
   {
+    // W5 (CR-32): the raw register behind the operations screen.
+    suite: 'om',
+    group: 'Operations',
+    path: '/registers/om_shifts',
+    label: 'Shift log register',
+    icon: 'list',
+    description: 'All logged shifts with readings, abnormality log and closure.',
+    requiredPermission: 'omops:view',
+    modules: ['omops'],
+    sortOrder: 3011,
+  },
+  {
     suite: 'om',
     group: 'Maintenance',
     path: '/om/maintenance',
@@ -1239,6 +1315,30 @@ export const NAV_SEED: NavSeed[] = [
     requiredPermission: 'quality:view',
     modules: ['quality'],
     sortOrder: 3030,
+  },
+  {
+    // W5 (CR-32): the lab / gas-test screen.
+    suite: 'om',
+    group: 'Quality and safety',
+    path: '/om/lab',
+    label: 'Lab & gas tests',
+    icon: 'list',
+    description: 'Lab and gas-test samples against spec, with readings and reported results.',
+    requiredPermission: 'quality:view',
+    modules: ['quality'],
+    sortOrder: 3031,
+  },
+  {
+    // W5 (CR-32): the raw register behind the lab screen.
+    suite: 'om',
+    group: 'Quality and safety',
+    path: '/registers/om_lab_tests',
+    label: 'Lab test register',
+    icon: 'list',
+    description: 'All lab and gas-test samples with parameter, reading, spec and result.',
+    requiredPermission: 'quality:view',
+    modules: ['quality'],
+    sortOrder: 3032,
   },
   {
     suite: 'om',

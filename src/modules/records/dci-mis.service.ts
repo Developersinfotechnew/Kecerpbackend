@@ -24,7 +24,7 @@ export interface DciMis {
 /** The status values the DCI register carries, in display order. */
 const DCI_STATUSES = [
   'WIP',
-  'Internal review',
+  'Requesting',
   'In client review',
   'Awaiting review',
   'Issued',
@@ -67,7 +67,7 @@ export async function computeDciMis(params: {
     // An open transmittal is a DCI row in the review pipeline: it has been
     // issued or is still moving through review and has not reached a terminal
     // state.
-    if (['Issued', 'In client review', 'Awaiting review', 'Internal review'].includes(status)) {
+    if (['Issued', 'In client review', 'Awaiting review', 'Requesting'].includes(status)) {
       openTransmittals += 1;
     }
   }

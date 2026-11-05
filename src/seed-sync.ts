@@ -104,6 +104,50 @@ const VENDOR_SAMPLES: Array<Record<string, unknown>> = [
   },
 ];
 
+/**
+ * One-shot data migration: the DSR register's approved word was 'Verified',
+ * which rendered as a blue chip. The client wants it to read 'Approved'
+ * like every other approved record (green chip). Rewrites the rows and the
+ * workflow's sync map now writes 'Approved' too.
+ */
+async function migrateDsrApprovedWord(): Promise<void> {
+  const res = await DataRecord.updateMany(
+    { typeKey: 'dsr_entries', 'data.status': 'Verified', deletedAt: null },
+    { $set: { 'data.status': 'Approved' } },
+  ).exec();
+  if (res.modifiedCount > 0) {
+    logger.info({ modified: res.modifiedCount }, 'DSR status word migrated Verified -> Approved');
+  }
+}
+
+/**
+ * One-shot data migration: the DSR and DCI registers used 'Submitted' and
+ * 'Internal review' as their in-flight words. The unified status lifecycle is
+ * WIP -> Requesting -> Approved / Rejected / Query raised / Returned, so any
+ * row still carrying the old word is rewritten to Requesting. Both updates
+ * are scoped to their own typeKey; 'Submitted' is also a legitimate status
+ * on other registers (PM daily progress, tenders, claims) and those are
+ * untouched.
+ */
+async function migrateDsrDciInFlightWords(): Promise<void> {
+  const [dsr, dci] = await Promise.all([
+    DataRecord.updateMany(
+      { typeKey: 'dsr_entries', 'data.status': 'Submitted', deletedAt: null },
+      { $set: { 'data.status': 'Requesting' } },
+    ).exec(),
+    DataRecord.updateMany(
+      { typeKey: 'dci_documents', 'data.status': 'Internal review', deletedAt: null },
+      { $set: { 'data.status': 'Requesting' } },
+    ).exec(),
+  ]);
+  if (dsr.modifiedCount > 0) {
+    logger.info({ modified: dsr.modifiedCount }, 'DSR status word migrated Submitted -> Requesting');
+  }
+  if (dci.modifiedCount > 0) {
+    logger.info({ modified: dci.modifiedCount }, 'DCI status word migrated Internal review -> Requesting');
+  }
+}
+
 async function ensureVendorSamples(): Promise<void> {
   const existing = await DataRecord.countDocuments({
     typeKey: 'vendor_master',
@@ -158,6 +202,8 @@ export function syncCatalogues(): Promise<void> {
         syncRecordTypes(),
         syncUserClientIds(),
         ensureVendorSamples(),
+        migrateDsrApprovedWord(),
+        migrateDsrDciInFlightWords(),
       ]);
 
       try {

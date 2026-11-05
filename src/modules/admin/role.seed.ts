@@ -32,7 +32,7 @@ export const ROLES: RoleSeed[] = [
     approvalLimit: 0,
     permissions: [
       'project:view',
-      'workflow:view', 'workflow:approve',
+      'workflow:view', 'workflow:create', 'workflow:approve',
       'engineering:view',
       'quality:view',
       'dms:view',
@@ -53,7 +53,7 @@ export const ROLES: RoleSeed[] = [
     approvalLimit: 0,
     permissions: [
       'project:view',
-      'workflow:view', 'workflow:approve',
+      'workflow:view', 'workflow:create', 'workflow:approve',
       'billing:view',
       'clientapproval:view', 'clientapproval:create', 'clientapproval:update',
       'portal:view',
@@ -87,7 +87,7 @@ export const ROLES: RoleSeed[] = [
       'crm:view', 'project:view', 'project:update', 'project:approve',
       'procurement:view', 'procurement:approve', 'compliance:view',
       'compliance:approve', 'boq:view', 'boq:approve', 'dms:view',
-      'dms:approve', 'workflow:view', 'workflow:approve', 'sla:view',
+      'dms:approve', 'workflow:view', 'workflow:create', 'workflow:approve', 'sla:view',
       'manpower:view', 'she:view', 'she:approve',
     ],
   },
@@ -102,7 +102,7 @@ export const ROLES: RoleSeed[] = [
       'procurement:view', 'procurement:create', 'procurement:update',
       'procurement:approve', 'compliance:view', 'compliance:update',
       'boq:view', 'boq:create', 'boq:update', 'dms:view', 'dms:create',
-      'workflow:view', 'workflow:approve', 'sla:view', 'manpower:view',
+      'workflow:view', 'workflow:create', 'workflow:approve', 'sla:view', 'manpower:view',
       'billing:view', 'billing:create', 'billing:update',
       'omops:view', 'cmms:view', 'she:view', 'she:approve',
       'task:view', 'task:create', 'task:update', 'task:approve',
@@ -119,7 +119,7 @@ export const ROLES: RoleSeed[] = [
       'boq:view', 'omops:view', 'omops:create', 'omops:update',
       'cmms:view', 'cmms:create', 'cmms:update', 'quality:view',
       'quality:create', 'she:view', 'she:create', 'dms:view',
-      'workflow:view',
+      'workflow:view', 'workflow:create',
     ],
   },
   {
@@ -131,7 +131,7 @@ export const ROLES: RoleSeed[] = [
     permissions: [
       'procurement:view', 'procurement:create', 'procurement:update',
       'procurement:approve', 'project:view', 'boq:view', 'dms:view',
-      'spares:view', 'workflow:view', 'workflow:approve',
+      'spares:view', 'workflow:view', 'workflow:create', 'workflow:approve',
     ],
   },
   {
@@ -142,7 +142,7 @@ export const ROLES: RoleSeed[] = [
     approvalLimit: 0,
     permissions: [
       'spares:view', 'spares:create', 'spares:update', 'procurement:view',
-      'project:view', 'workflow:view',
+      'project:view', 'workflow:view', 'workflow:create',
     ],
   },
   {
@@ -154,7 +154,7 @@ export const ROLES: RoleSeed[] = [
     permissions: [
       'project:view', 'procurement:view', 'boq:view', 'sla:view',
       'billing:view', 'billing:create', 'billing:update', 'billing:approve',
-      'sla:update', 'dms:view', 'dms:create', 'workflow:view',
+      'sla:update', 'dms:view', 'dms:create', 'workflow:view', 'workflow:create',
       'workflow:approve', 'manpower:view',
     ],
   },
@@ -167,7 +167,7 @@ export const ROLES: RoleSeed[] = [
     permissions: [
       'compliance:view', 'compliance:create', 'compliance:update',
       'dms:view', 'dms:create', 'dms:update', 'dms:approve',
-      'project:view', 'workflow:view',
+      'project:view', 'workflow:view', 'workflow:create',
       'she:view', 'she:create', 'she:approve',
     ],
   },
@@ -214,7 +214,7 @@ export const ROLES: RoleSeed[] = [
       'calculator:view', 'calculator:create',
       'task:view', 'task:create', 'task:update',
       'notification:view',
-      'project:view', 'dms:view', 'dms:create', 'workflow:view',
+      'project:view', 'dms:view', 'dms:create', 'workflow:view', 'workflow:create',
     ],
   },
   {

@@ -7,10 +7,10 @@ import { errors } from '../../core/errors/index.js';
 import { logger } from '../../core/logger/index.js';
 import { notify } from '../notifications/notification.service.js';
 import { User } from '../admin/user.model.js';
-import { ProjectTeam } from '../project/project-team.model.js';
 import { Project } from '../project/project.model.js';
 import { DataRecord, type IRecord } from '../records/record.model.js';
 import { RecordType, type IRecordType } from '../records/record-type.model.js';
+import { syncPoFromGrn } from '../records/record.service.js';
 import type { Priority } from './approval-instance.model.js';
 import { activateProject } from '../project/project-activation.service.js';
 import { CLIENT_ROLES, ensureClientLogRow, recordClientDecision } from './client-approval.service.js';
@@ -256,12 +256,6 @@ export type ActInput = {
   actorId: string;
   actorEmail: string;
   actorRole: string;
-  /**
-   * True when the actor is on the project's team for this step's role.
-   * Computed by the route; when false, the action is refused regardless of
-   * role match. Platform roles (superadmin, ceo) bypass the team check.
-   */
-  teamMember?: boolean;
   /** Display name of the approver, written into the requester's notification. */
   actorName?: string;
   action: 'approve' | 'reject' | 'return';
@@ -275,10 +269,10 @@ export type ActInput = {
 /**
  * Records one actor's decision.
  *
- * Two gates, both server-side. Gate 5 is role: the actor's role must match
- * the step's role. Gate 6 is team: the actor must be a member of the
- * project's team with that role. A user whose role matches but who is not on
- * the project's team still cannot act. Platform roles skip the team gate.
+ * Server-side role gate: the actor's role must match the step's role.
+ * Approval is role-based, not project-team-based — a Commercial/Finance user
+ * can sanction any project's item, no team membership row required.
+ * Platform roles (superadmin, ceo) may act on any step.
  */
 export async function act(input: ActInput): Promise<{
   id: string;
@@ -354,22 +348,14 @@ export async function act(input: ActInput): Promise<{
     }
   }
 
-  // Platform roles (superadmin, ceo) may act on any step: they are the
-  // directors who intervene, so the role match is relaxed for them. A regular
-  // user must own the step's role exactly.
+  // Approval is role-based: the actor must own the step's role. Platform
+  // roles (superadmin, ceo) are the directors who intervene, so their role
+  // match is relaxed to any step. (The former team-membership gate was
+  // removed: an approver role is enough, no project-team row required.)
   const isPlatformRole = input.actorRole === 'superadmin' || input.actorRole === 'ceo';
   if (!isPlatformRole && step.role !== input.actorRole) {
     throw errors.forbidden(
       `This step requires the role ${step.role}. You are ${input.actorRole}.`,
-    );
-  }
-
-  // Gate 6: team membership. A role match alone is not enough — the approver
-  // must be on this project's team for that role. Platform roles (superadmin,
-  // ceo) skip the check so a director can always intervene.
-  if (!isPlatformRole && !input.teamMember) {
-    throw errors.forbidden(
-      `You are not on the team for this project. Ask the project owner to add you before acting.`,
     );
   }
 
@@ -503,6 +489,28 @@ export async function act(input: ActInput): Promise<{
       const nextOrder = steps.find((st) => st.order > step.order)?.order;
       instance.currentStep = nextOrder ?? step.order + 1;
       instance.awaitingUser = null;
+
+      // A DCI row should not sit on 'Requesting' while it is actually
+      // waiting on the client's review code. The register's own word for that
+      // is 'In client review', so when the hand-off lands on a client step
+      // the row moves to it — PM approval then becomes visible, not silent.
+      if (workflow.key === 'dci_approval') {
+        const nextStep = steps.find((st) => st.order === instance.currentStep);
+        const word = nextStep?.role === 'clientengineer' || nextStep?.role === 'clientmgmt'
+          ? 'In client review'
+          : 'Requesting';
+        try {
+          await DataRecord.updateOne(
+            { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+            { $set: { 'data.status': word } },
+          ).exec();
+        } catch (err) {
+          logger.warn(
+            { ref: instance.entityId, entity: instance.entity, err: String(err) },
+            'DCI mid-chain status sync failed',
+          );
+        }
+      }
     }
   }
 
@@ -706,16 +714,11 @@ export async function act(input: ActInput): Promise<{
  */
 export async function awaitingFor(
   userId: string,
-  projectScope: { all: true } | { all: false; ids: string[] },
 ): Promise<unknown[]> {
   const filter: Record<string, unknown> = {
     status: 'pending',
     awaitingUser: new Types.ObjectId(userId),
   };
-
-  if (!projectScope.all) {
-    filter.projectId = { $in: projectScope.ids };
-  }
 
   const instances = await ApprovalInstance.find(filter)
     .sort({ updatedAt: -1 })
@@ -771,7 +774,6 @@ export async function awaitingFor(
  */
 export async function returnedBy(
   actorId: string,
-  projectScope: { all: true } | { all: false; ids: string[] },
 ): Promise<unknown[]> {
   // Find every pending instance with a "returned" action by this actor.
   const filter: Record<string, unknown> = {
@@ -779,10 +781,6 @@ export async function returnedBy(
     'actions.actorId': new Types.ObjectId(actorId),
     'actions.action': 'returned',
   };
-
-  if (!projectScope.all) {
-    filter.projectId = { $in: projectScope.ids };
-  }
 
   const instances = await ApprovalInstance.find(filter)
     .sort({ updatedAt: -1 })
@@ -839,12 +837,14 @@ export type HistoryStatus = 'pending' | 'returned' | 'rejected' | 'approved' | '
  */
 export async function historyFor(
   userId: string,
-  projectScope: { all: true } | { all: false; ids: string[] },
   status?: HistoryStatus,
 ): Promise<unknown[]> {
   const objectId = new Types.ObjectId(userId);
 
   // Involved with this user: they raised it, or they made a decision on it.
+  // No project narrowing: the involvement itself is the scope, matching the
+  // role-based model (a user with empty assigned projectIds must still see
+  // the records they raised or decided on).
   const filter: Record<string, unknown> = {
     deletedAt: null,
     $or: [
@@ -852,10 +852,6 @@ export async function historyFor(
       { 'actions.actorId': objectId },
     ],
   };
-
-  if (!projectScope.all) {
-    filter.projectId = { $in: projectScope.ids };
-  }
 
   const instances = await ApprovalInstance.find(filter)
     .sort({ updatedAt: -1 })
@@ -1039,6 +1035,26 @@ export async function resubmit(input: ResubmitInput): Promise<{
     input.actorEmail,
   );
 
+  // A returned CR-30 row reads Returned while it sits with the raiser. The
+  // resubmission sends it back into the chain, so re-stamp the in-flight word
+  // now — otherwise the register keeps showing Returned for a live chain.
+  if (
+    instance.status === 'pending' &&
+    ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(instance.entity)
+  ) {
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': 'Under approval' } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, err: String(err) },
+        'resubmit under-approval re-stamp failed',
+      );
+    }
+  }
+
   // Confirm to the requester that the corrected version is back in the chain,
   // and that the next step is now waiting.
   const parked = steps.find((s) => s.order === instance.currentStep);
@@ -1125,7 +1141,13 @@ export async function recordApprovalState(
     projectId: string | null;
     raisedByName: string;
     raisedAt: Date | null;
-    fields: Array<{ label: string; value: string }>;
+    fields: Array<{
+      label: string;
+      value: string;
+      /** A file descriptor when the field is an upload — the signed url,
+       *  name and mime so the approval screen can show the document. */
+      file?: { url: string; name: string; mimetype: string };
+    }>;
   };
 } | null> {
   const instance = await ApprovalInstance.findOne({
@@ -1159,10 +1181,26 @@ export async function recordApprovalState(
     raisedByName: record?.createdBy?.name ?? instance.requestedByEmail,
     raisedAt: record?.createdAt ?? null,
     fields: (record?.data ? Object.entries(record.data) : [])
-      .map(([k, v]) => ({
-        label: fieldDefs.find((f) => f.key === k)?.label ?? k,
-        value: v === null || v === undefined ? '' : String(v),
-      }))
+      .map(([k, v]) => {
+        const label = fieldDefs.find((f) => f.key === k)?.label ?? k;
+        // A file field stores a descriptor, not text. Carry the descriptor
+        // through so the approval screens can render or download the
+        // document; a String(v) here would leak "[object Object]".
+        if (
+          v !== null &&
+          typeof v === 'object' &&
+          'url' in (v as Record<string, unknown>) &&
+          String((v as { url?: unknown }).url ?? '').startsWith('/api/uploads/download')
+        ) {
+          const f = v as { url: string; name?: string; mimetype?: string; size?: number };
+          return {
+            label,
+            value: f.name || 'Document',
+            file: { url: f.url, name: f.name || 'Document', mimetype: f.mimetype || 'application/octet-stream' },
+          };
+        }
+        return { label, value: v === null || v === undefined ? '' : String(v) };
+      })
       .filter((f) => f.value !== ''),
   };
   const steps = workflow
@@ -1351,15 +1389,13 @@ export async function getInstanceTrail(instanceId: string): Promise<{
 /**
  * The approval queue for one actor.
  *
- * Returns instances where the actor's role owns the current step AND the actor
- * is a team member of that project. The queue spans every module, which is the
- * point: one inbox, not one per module. The team-membership gate is what makes
- * it plant-specific: a procurement user on Jaipur only sees Jaipur POs.
+ * Returns instances whose current step is owned by the actor's role, within the
+ * actor's project scope. Approval is role-based, not project-team-based: a
+ * Commercial/Finance user sees every in-scope item their role owns, with no
+ * team-membership row required. The queue spans every module (one inbox).
  */
 export async function queueFor(
-  actorId: string,
   actorRole: string,
-  projectScope: { all: true } | { all: false; ids: string[] },
 ): Promise<unknown[]> {
   const workflowKeys = (
     await Workflow.find({ isActive: true, deletedAt: null }).select('key steps').exec()
@@ -1373,10 +1409,6 @@ export async function queueFor(
     workflowKey: { $in: workflowKeys },
   };
 
-  if (!projectScope.all) {
-    filter.projectId = { $in: projectScope.ids };
-  }
-
   const instances = await ApprovalInstance.find(filter)
     .sort({ createdAt: 1 })
     .limit(200)
@@ -1389,18 +1421,10 @@ export async function queueFor(
     .exec();
   const workflowMap = new Map(allWorkflows.map((w) => [w.key, w.steps]));
 
-  // The set of (projectId, role) pairs this user holds. One query instead of
-  // one per instance. An approval is project-specific: a PO raised on the
-  // Delhi project goes only to Delhi's team for that step's role, so the
-  // team gate applies to everyone except platform roles (superadmin, ceo),
-  // who may intervene on any project.
-  const memberships = await ProjectTeam.find({ userId: actorId, deletedAt: null })
-    .select('projectId role')
-    .exec();
-  const teamRoles = new Set(memberships.map((m) => `${String(m.projectId)}:${m.role}`));
-
+  // The queue is role-keyed, not team-keyed: any holder of the step's role
+  // sees the item, on any project. Platform roles (superadmin, ceo) see
+  // every pending item, because they may act on any step.
   const isPlatform = actorRole === 'superadmin' || actorRole === 'ceo';
-  const skipTeamGate = isPlatform;
 
   const result: unknown[] = [];
 
@@ -1461,11 +1485,11 @@ export async function queueFor(
 
     // Regular users see only the steps their role owns. Platform roles
     // (superadmin, ceo) see every pending item, because they may act on any
-    // step.
-    if (!skipTeamGate && step.role !== actorRole) continue;
+    // step. No team-membership narrowing: approval is role-based, within the
+    // caller's project scope.
+    if (!isPlatform && step.role !== actorRole) continue;
 
     const projectId = instance.projectId ? String(instance.projectId) : '';
-    if (!skipTeamGate && projectId && !teamRoles.has(`${projectId}:${step.role}`)) continue;
 
     result.push({
       id: String(instance._id),
@@ -1625,8 +1649,506 @@ async function syncRecordStatus(
     'vendor_payments',
     'advance_payments',
     'raise_po',
+    // Client matrix 18.1 row 6: the DSR report chain. The row's own status
+    // vocabulary is WIP / Requesting / Approved / Query raised / Reversed,
+    // so its sync map differs from the approval-word registers.
+    'dsr_entries',
+    // A commissioning test that clears its chain (lead, PM, client sign-off)
+    // is a Passed test; a rejection or return sends it back to In progress /
+    // Failed in the register's own words.
+    'commissioning_tests',
+    // The DCI row release chain (compliance -> PM -> client review code).
+    // The row's vocabulary is WIP / Requesting / In client review /
+    // Awaiting review / Issued / Overdue / Approved / IFC / AFC / Returned /
+    // Superseded / Withdrawn, so it syncs into those words too.
+    'dci_documents',
+    // Goods receipt posting (store keeper -> PM). Approving the chain is what
+    // books the receipt: the GRN flips to Accepted and the PO roll-up counts
+    // it toward the PO's received quantity, closing the PO when fully met.
+    'goods_receipts',
+    // HSE permit to work (PM review of controls -> management sanction).
+    // Sanctioning the permit is what makes it a live clearance: approved
+    // reads Active for the validity window; a rejection closes the permit;
+    // a return sends it back to Open for rework and resubmission.
+    'hse_permits',
+    // Handover acceptance gate (PM review -> management sign-off -> client
+    // acknowledgment). The chain completing is the handover being accepted:
+    // approved reads Accepted, a rejection reads Rejected, and a return
+    // sends the row back to In progress for rework and resubmission.
+    'handover_acceptance',
+    // ITP hold point sign-off (QA/QC inspect -> client witness -> director
+    // sign-off). A cleared hold point is a Passed inspection; a rejection or
+    // failed witness reads Failed; a return sends it back to Open for
+    // rework and re-inspection.
+    'itp_plans',
+    // Matrix row 5: a material issue slip (store / site -> PM). Approving the
+    // chain is what actually releases the material: approved reads Issued;
+    // a rejection reads Rejected; a return sends it back to Open for the
+    // store to re-issue.
+    'material_issue',
+    // Client onboarding (commercial verification -> CEO approval). The row's
+    // own words are Raised / Under approval / Approved / Rejected. The
+    // auto-create-project hook on chain completion is separate and already
+    // in act(); this sync is what flips the row itself.
+    'onboarding',
+    // Scope change (commercial verification -> CEO approval). The row's
+    // words match onboarding's; the CR-25 apply hook on chain completion is
+    // separate — this sync flips the row's own status.
+    'scope_change',
+    // Variation approval (matrix row 7, PM -> commercial / finance ->
+    // management). The row's words are Raised / Under approval / Approved /
+    // Rejected.
+    'variation',
+    // NCR / CAR closure (QA/QC verification -> PM acceptance -> director
+    // sign-off). Verifying the corrective action closes the NCR; a rejection
+    // reopens it; a return sends it back to In progress for rework.
+    'ncr_register',
+    // RFI closure (owner answer -> PM review -> raiser closure). Clearing the
+    // chain is the RFI being Closed; a rejection reopens it; a return leaves
+    // it Answered for the owner to answer again.
+    'rfi_register',
+    // Performance test witness (engineering record -> client witness -> PM
+    // acceptance). A cleared guarantee test is an Achieved test; a rejection
+    // reads Not achieved; a return re-runs the test (In progress).
+    'performance_tests',
+    // Pre-dispatch inspection (MDDC, QA/QC -> PM). Clearing it reads
+    // Cleared; a rejection or a return sends the inspection back to Open
+    // for re-check at the vendor works.
+    'dispatch_clearances',
+    // Document publication (CR-18, compliance -> PM). Publishing reads
+    // Published; a rejection or a return sends the row back to Open for
+    // rework and re-publication.
+    'document_publication',
   ]);
   if (!CHAIN_TYPES.has(instance.entity)) return;
+
+  // PR rows track their pipeline in data.stage, not data.status — the
+  // register has no status field, so the generic sync below would write a
+  // key the screen never reads. Cleared chain = Mgmt approval stage (the top
+  // of the approval ladder); rejection or a return sends the requirement
+  // back to Site requirement for rework and re-raise.
+  if (instance.entity === 'purchase_requirements') {
+    const prMap: Record<string, string> = {
+      approved: 'Mgmt approval',
+      rejected: 'Site requirement',
+      returned: 'Site requirement',
+    };
+    const prStage = prMap[outcome] ?? 'Site requirement';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.stage': prStage } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'PR stage sync failed',
+      );
+    }
+    return;
+  }
+
+  // Performance test rows sync into their own vocabulary: the register reads
+  // Not started / In progress / Achieved / Not achieved / Deferred / Closed,
+  // so each outcome lands on its own word.
+  if (instance.entity === 'performance_tests') {
+    const perfMap: Record<string, string> = {
+      approved: 'Achieved',
+      rejected: 'Not achieved',
+      returned: 'In progress',
+    };
+    const perfStatus = perfMap[outcome] ?? 'In progress';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': perfStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'performance test status sync failed',
+      );
+    }
+    return;
+  }
+
+  // Pre-dispatch inspection (MDDC) rows sync into their own vocabulary:
+  // Open (pre-chain or rework) / Requesting (in flight) / Cleared (approved)
+  // / Rejected.
+  if (instance.entity === 'dispatch_clearances') {
+    const mddcMap: Record<string, string> = {
+      approved: 'Cleared',
+      rejected: 'Rejected',
+      returned: 'Open',
+    };
+    const mddcStatus = mddcMap[outcome] ?? 'Open';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': mddcStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'pre-dispatch inspection status sync failed',
+      );
+    }
+    return;
+  }
+
+  // Document publication (CR-18) rows sync into their own vocabulary:
+  // Open (pre-chain or rework) / Requesting (in flight) / Published
+  // (approved) / Rejected.
+  if (instance.entity === 'document_publication') {
+    const pubMap: Record<string, string> = {
+      approved: 'Published',
+      rejected: 'Rejected',
+      returned: 'Open',
+    };
+    const pubStatus = pubMap[outcome] ?? 'Open';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': pubStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'document publication status sync failed',
+      );
+    }
+    return;
+  }
+
+  // Material issue slips sync into their own vocabulary: Open (pre-chain or
+  // rework) / Requesting (in flight) / Issued (approved) / Rejected.
+  if (instance.entity === 'material_issue') {
+    const materialMap: Record<string, string> = {
+      approved: 'Issued',
+      rejected: 'Rejected',
+      returned: 'Open',
+    };
+    const materialStatus = materialMap[outcome] ?? 'Open';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': materialStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'material issue status sync failed',
+      );
+    }
+    return;
+  }
+
+  // Client onboarding rows sync into Raised / Under approval / Approved /
+  // Rejected. Approval already flips the row via the auto-create hook (the
+  // project create is what the flip is gated on); this sync covers the
+  // rejection and return outcomes the hook does not see.
+  if (instance.entity === 'onboarding') {
+    const onboardingMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Under approval',
+    };
+    const onboardingStatus = onboardingMap[outcome] ?? 'Under approval';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': onboardingStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'onboarding status sync failed',
+      );
+    }
+    return;
+  }
+
+  // Scope change and variation rows share the Raised / Under approval /
+  // Approved / Rejected vocabulary. Approving is the sanctioned outcome; a
+  // rejection or a return sends the row back to Under approval for rework.
+  // (Scope change's CR-25 apply hook on approval is separate and already in
+  // act(); this sync flips the row's own status.)
+  if (instance.entity === 'scope_change' || instance.entity === 'variation') {
+    const sharedMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Under approval',
+    };
+    const sharedStatus = sharedMap[outcome] ?? 'Under approval';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': sharedStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'scope change / variation status sync failed',
+      );
+    }
+    return;
+  }
+
+  // NCR / CAR rows sync into their own vocabulary: verifying the corrective
+  // action closes the NCR; a rejection reopens it; a return sends it back to
+  // In progress so the owner can rework the action.
+  if (instance.entity === 'ncr_register') {
+    const ncrMap: Record<string, string> = {
+      approved: 'Closed',
+      rejected: 'Open',
+      returned: 'In progress',
+    };
+    const ncrStatus = ncrMap[outcome] ?? 'In progress';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': ncrStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'NCR status sync failed',
+      );
+    }
+    return;
+  }
+
+  // RFI rows sync into their own vocabulary: Open / Answered / Closed /
+  // Withdrawn. The closure chain (owner answer -> PM review -> raiser
+  // closure) completing is the RFI being Closed; a rejection reopens it; a
+  // return leaves it Answered so the owner can answer again.
+  if (instance.entity === 'rfi_register') {
+    const rfiMap: Record<string, string> = {
+      approved: 'Closed',
+      rejected: 'Open',
+      returned: 'Answered',
+    };
+    const rfiStatus = rfiMap[outcome] ?? 'Open';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': rfiStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'RFI status sync failed',
+      );
+    }
+    return;
+  }
+
+  // RA / billing rows sync into their own vocabulary: the register reads
+  // Awaiting certification / Certified / Overdue / Settled / Part received,
+  // so each outcome lands on its own word. A cleared bill is Certified; a
+  // rejection or a return sends it back to Awaiting certification for
+  // rework and re-certification. The generic tail's Approved/Rejected
+  // words are not RA's own, so this block must return before it.
+  if (instance.entity === 'ra_bills') {
+    const raMap: Record<string, string> = {
+      approved: 'Certified',
+      rejected: 'Awaiting certification',
+      returned: 'Awaiting certification',
+    };
+    const raStatus = raMap[outcome] ?? 'Awaiting certification';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': raStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'RA bill status sync failed',
+      );
+    }
+    return;
+  }
+
+  // ITP hold point rows sync into their own vocabulary: the register reads
+  // Open / Passed / Failed / Closed / Deferred, so each outcome lands on
+  // its own word — a cleared hold point is Passed, not a generic Approved.
+  if (instance.entity === 'itp_plans') {
+    const itpMap: Record<string, string> = {
+      approved: 'Passed',
+      rejected: 'Failed',
+      returned: 'Open',
+    };
+    const itpStatus = itpMap[outcome] ?? 'Open';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': itpStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'ITP status sync failed',
+      );
+    }
+    return;
+  }
+
+  // Handover acceptance rows sync into their own vocabulary: the register
+  // reads In progress / Ready for acceptance / Accepted / Accepted with
+  // comments / Rejected, so each outcome lands on its own word.
+  if (instance.entity === 'handover_acceptance') {
+    const handoverMap: Record<string, string> = {
+      approved: 'Accepted',
+      rejected: 'Rejected',
+      returned: 'In progress',
+    };
+    const handoverStatus = handoverMap[outcome] ?? 'In progress';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': handoverStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'handover status sync failed',
+      );
+    }
+    return;
+  }
+
+  // Permit rows sync into their own vocabulary: Open (pre-chain or rework)
+  // / Active (sanctioned, valid for the window) / Closed (rejected).
+  if (instance.entity === 'hse_permits') {
+    const permitMap: Record<string, string> = {
+      approved: 'Active',
+      rejected: 'Closed',
+      returned: 'Open',
+    };
+    const permitStatus = permitMap[outcome] ?? 'Open';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': permitStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'permit status sync failed',
+      );
+    }
+    return;
+  }
+
+  // GRN rows sync into their own vocabulary: an accepted receipt is what
+  // books the goods, so only the approved outcome flips the row to Accepted
+  // and runs the PO roll-up. A rejection marks the receipt Rejected (nothing
+  // books); a return sends it back to Pending inspection for re-check.
+  if (instance.entity === 'goods_receipts') {
+    const grnMap: Record<string, string> = {
+      approved: 'Accepted',
+      rejected: 'Rejected',
+      returned: 'Pending inspection',
+    };
+    const grnStatus = grnMap[outcome] ?? 'Pending inspection';
+    try {
+      const record = await DataRecord.findOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+      ).exec();
+      if (record) {
+        record.data = { ...(record.data as Record<string, unknown>), status: grnStatus };
+        await record.save();
+        // The PO books only on an accepted receipt. This is the same roll-up
+        // that runs on create/update; the approval path is what makes a GRN
+        // that went through the chain actually close its PO.
+        if (outcome === 'approved') await syncPoFromGrn(record);
+      }
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'GRN status sync failed',
+      );
+    }
+    return;
+  }
+
+  // DCI rows sync into their own vocabulary: a fully released document is
+  // Approved (green, like every approved record); a client review code of
+  // C/D or a PM rejection sends the document back to Returned, where it is
+  // reworked and re-released.
+  if (instance.entity === 'dci_documents') {
+    const dciMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Returned',
+    };
+    const dciStatus = dciMap[outcome] ?? 'Requesting';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': dciStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'record status sync failed',
+      );
+    }
+    return;
+  }
+
+  // Commissioning test rows sync into their own status vocabulary: the
+  // chain passing means the test Passed; a rejection means Failed; a return
+  // puts the test back to In progress for the engineer.
+  if (instance.entity === 'commissioning_tests') {
+    const commMap: Record<string, string> = {
+      approved: 'Passed',
+      rejected: 'Failed',
+      returned: 'In progress',
+    };
+    const commStatus = commMap[outcome] ?? 'Not started';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': commStatus, 'data.result': outcome === 'rejected' ? 'Failed' : 'Passed' } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'record status sync failed',
+      );
+    }
+    return;
+  }
+
+  // DSR rows sync into their own status vocabulary: PM approval is a
+  // Verified report; a return or rejection raises a query on the report,
+  // which the site engineer answers by resubmitting.
+  if (instance.entity === 'dsr_entries') {
+    // Distinct words per outcome, so the DSR row tells you what happened:
+    // the PM's approval is a Verified report; a return raises a query the
+    // engineer answers by resubmitting; a rejection reverses the day's
+    // entry entirely.
+    const dsrMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Query raised',
+    };
+    const dsrStatus = dsrMap[outcome] ?? 'Requesting';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': dsrStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'record status sync failed',
+      );
+    }
+    return;
+  }
 
   // "Return to the raiser" is vocabulary per register. The original four read
   // it "Pending approval" (unchanged); the CR-30 four read it "Under
@@ -1640,7 +2162,10 @@ async function syncRecordStatus(
   const statusMap: Record<string, string> = {
     approved: 'Approved',
     rejected: 'Rejected',
-    returned: pendingWord,
+    // A return is its own word, not "still under approval": the row is parked
+    // with the raiser for fixes, and the register reads Returned until they
+    // resend it.
+    returned: isCr30 ? 'Returned' : pendingWord,
   };
   const newStatus = statusMap[outcome] ?? pendingWord;
 

@@ -1,8 +1,10 @@
 import type { Request, Response } from 'express';
 
+import { Types } from 'mongoose';
 import { errors } from '../../core/errors/index.js';
 import { recordFromRequest } from '../admin/audit.service.js';
 import { scopeProjects } from '../admin/authz.middleware.js';
+import { ProjectTeam } from '../project/project-team.model.js';
 import { MODULES, MODULE_SUITE } from '../admin/permissions.js';
 import type { Actor } from './record.service.js';
 import {
@@ -65,7 +67,7 @@ function param(req: Request, name: string): string {
  * An absent projectId is fine and still means "not project-specific". Only an
  * id that resolves outside the scope is refused.
  */
-function assertProjectInScope(req: Request, projectId: unknown): void {
+async function assertProjectInScope(req: Request, projectId: unknown): Promise<void> {
   if (projectId === null || projectId === undefined || projectId === '') {
     return;
   }
@@ -77,9 +79,29 @@ function assertProjectInScope(req: Request, projectId: unknown): void {
   if (scope.all) return;
 
   const id = String(projectId);
-  if (!scope.ids.includes(id)) {
-    throw errors.forbidden('Record project is outside your project scope');
+  if (scope.ids.includes(id)) return;
+
+  // The form's project picker (and the approval queue's team gate) are driven
+  // by team membership, not just the admin-assigned projectIds. A user who is
+  // a team member of the project may write records on it even when it is not
+  // in projectIds, so accept the project when a live team membership exists.
+  if (Types.ObjectId.isValid(id)) {
+    try {
+      const members = await ProjectTeam.find({
+        userId: user.id,
+        projectId: id,
+        deletedAt: null,
+      })
+        .limit(1)
+        .exec();
+      if (members.length > 0) return;
+    } catch {
+      // A membership-check failure must not silently broaden the scope; fall
+      // through to the scope error below.
+    }
   }
+
+  throw errors.forbidden('Record project is outside your project scope');
 }
 
 /** The permission string a type requires for an action. */
@@ -97,10 +119,26 @@ function assertTypePerm(req: Request, type: IRecordType, action: string): void {
   }
 }
 
-function readScope(req: Request) {
+async function readScope(req: Request) {
   const user = req.user;
   if (!user) throw errors.unauthenticated();
-  return scopeProjects(user);
+  const scope = scopeProjects(user);
+  if (scope.all) return scope;
+  // A team member can see the records of their team projects even when those
+  // projects are not in the admin-assigned projectIds; merge them in so the
+  // write and read scopes stay consistent.
+  let ids = scope.ids;
+  try {
+    const memberships = await ProjectTeam.find({ userId: user.id, deletedAt: null })
+      .select('projectId')
+      .exec();
+    const teamIds = memberships.map((m) => String(m.projectId));
+    const merged = new Set<string>([...ids, ...teamIds]);
+    ids = [...merged];
+  } catch {
+    // Fall back to the assigned scope if the membership read fails.
+  }
+  return ids === scope.ids ? scope : { all: false, ids };
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +209,7 @@ export async function listRecordsController(req: Request, res: Response): Promis
   const limit = clampInt(req.query.limit, 200, 1, 500);
   const skip = clampInt(req.query.skip, 0, 0, 100_000);
 
-  const { items, total } = await listRecords(type, readScope(req), {
+  const { items, total } = await listRecords(type, await readScope(req), {
     limit,
     skip,
     ...(typeof req.query.search === 'string' ? { search: req.query.search } : {}),
@@ -189,7 +227,7 @@ export async function getRecordController(req: Request, res: Response): Promise<
   const type = await getTypeOrFail(key);
   assertTypePerm(req, type, 'view');
 
-  const record = await getRecordOrFail(type, id, readScope(req));
+  const record = await getRecordOrFail(type, id, await readScope(req));
 
   res.json({
     ok: true,
@@ -214,7 +252,7 @@ export async function createRecordController(req: Request, res: Response): Promi
   assertTypePerm(req, type, 'create');
 
   const body = req.body as Record<string, unknown>;
-  assertProjectInScope(req, body.projectId);
+  await assertProjectInScope(req, body.projectId);
 
   const actor = actorOf(req);
   const record = await createRecord(type, body, actor);
@@ -264,7 +302,7 @@ export async function updateRecordController(req: Request, res: Response): Promi
   const type = await getTypeOrFail(key);
   assertTypePerm(req, type, 'update');
 
-  const record = await getRecordOrFail(type, id, readScope(req));
+  const record = await getRecordOrFail(type, id, await readScope(req));
   const before = { ...(record.data as Record<string, unknown>) };
 
   // The body can reassign projectId. A row the caller legitimately owns can
@@ -273,7 +311,7 @@ export async function updateRecordController(req: Request, res: Response): Promi
   // already covered by the read scope above.
   const body = req.body as Record<string, unknown>;
   if (body.projectId !== undefined) {
-    assertProjectInScope(req, body.projectId);
+    await assertProjectInScope(req, body.projectId);
   }
 
   await updateRecord(type, record, body, actorOf(req));
@@ -299,7 +337,7 @@ export async function deleteRecordController(req: Request, res: Response): Promi
   const type = await getTypeOrFail(key);
   assertTypePerm(req, type, 'delete');
 
-  const record = await getRecordOrFail(type, id, readScope(req));
+  const record = await getRecordOrFail(type, id, await readScope(req));
   await softDeleteRecord(record, actorOf(req));
 
   await recordFromRequest(req, {
