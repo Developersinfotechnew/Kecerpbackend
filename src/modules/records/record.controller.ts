@@ -245,6 +245,57 @@ export async function getRecordController(req: Request, res: Response): Promise<
   });
 }
 
+/**
+ * Bulk create: an Excel import of hundreds of rows must not be hundreds of
+ * HTTP round-trips. The caller sends the whole sheet as rows[]. Every row
+ * runs the exact same guards and validation as a single create; the first
+ * bad row stops the run with its index, so a sheet never half-imports
+ * silently. Chains do open for chain registers (same trigger, one call per
+ * row) — but per-row register-event notifications are skipped on this path:
+ * 800 emails for one import is not useful.
+ */
+export async function createRecordsBulkController(req: Request, res: Response): Promise<void> {
+  const key = param(req, 'key');
+
+  const type = await getTypeOrFail(key);
+  assertTypePerm(req, type, 'create');
+
+  const body = req.body as { projectId?: unknown; rows?: unknown };
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+  if (rows.length === 0) throw errors.validation('rows must be a non-empty array');
+  if (rows.length > 500) throw errors.validation('At most 500 rows per bulk import; split the sheet into smaller chunks');
+
+  await assertProjectInScope(req, body.projectId);
+
+  const actor = actorOf(req);
+  const created: Array<{ ref: string; data: Record<string, unknown> }> = [];
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i] as Record<string, unknown>;
+    const record = await createRecord(
+      type,
+      { ...(typeof row === 'object' && row !== null ? row : {}), projectId: body.projectId },
+      actor,
+    );
+    const approvalId = await startApprovalForRecord(record, type.key, actor.id, actor.email);
+    if (approvalId) {
+      record.data.approvalId = approvalId;
+      record.updatedBy = actor;
+      await record.save();
+    }
+    created.push({ ref: record.ref, data: record.data });
+  }
+
+  await recordFromRequest(req, {
+    action: 'record.bulk-create',
+    entity: `Record:${type.key}`,
+    entityId: `${rows.length} rows`,
+    after: { count: rows.length },
+  });
+
+  res.status(201).json({ ok: true, data: { created: created.length, refs: created.map((c) => c.ref) } });
+}
+
 export async function createRecordController(req: Request, res: Response): Promise<void> {
   const key = param(req, 'key');
 

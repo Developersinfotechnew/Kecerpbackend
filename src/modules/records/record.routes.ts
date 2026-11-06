@@ -11,6 +11,7 @@ import { computeProcurementMis } from './procurement-mis.service.js';
 import { computeDciMis } from './dci-mis.service.js';
 import {
   createRecordController,
+  createRecordsBulkController,
   createTypeController,
   deleteRecordController,
   deleteTypeController,
@@ -190,6 +191,7 @@ recordRouter.get(
 // ---- records ----
 recordRouter.get('/:key', asyncHandler(listRecordsController));
 recordRouter.get('/:key/:id', asyncHandler(getRecordController));
+recordRouter.post('/:key/bulk', asyncHandler(createRecordsBulkController));
 recordRouter.post('/:key', asyncHandler(createRecordController));
 recordRouter.patch('/:key/:id', asyncHandler(updateRecordController));
 recordRouter.delete('/:key/:id', asyncHandler(deleteRecordController));
