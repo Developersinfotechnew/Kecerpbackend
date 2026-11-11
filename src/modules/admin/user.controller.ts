@@ -36,6 +36,10 @@ export async function listUsersController(req: Request, res: Response): Promise<
       clientIds: u.clientIds.map(String),
       isActive: u.isActive,
       lastLoginAt: u.lastLoginAt,
+      // The brute-force lock: when set, the login screen says "temporarily
+      // locked". Exposed so the admin can see who is locked and unlock them.
+      lockedUntil: u.lockedUntil,
+      failedLoginCount: u.failedLoginCount,
       approvalStatus: u.approvalStatus,
       rejectionReason: u.rejectionReason,
       moduleAccess: u.moduleAccess,
@@ -157,6 +161,37 @@ export async function listManagersController(_req: Request, res: Response): Prom
 function isManagerRole(roleName: string): boolean {
   if (roleName === 'system-admin' || roleName === 'systemadmin') return false;
   return /manager|director|head|chief|ceo|owner|president/.test(roleName);
+}
+
+/**
+ * Clear a brute-force lockout: an admin who has locked himself out (or any
+ * account the operator knows is safe) gets its lock lifted here. Gated on
+ * admin:update, so it needs a still-working admin or a direct DB reset when
+ * everyone is locked. Also resets the failed-login counter.
+ */
+export async function unlockUserController(req: Request, res: Response): Promise<void> {
+  const { id } = req.params;
+  if (!id) {
+    throw errors.validation('A user id is required');
+  }
+
+  const user = await User.findOne({ _id: id, deletedAt: null }).exec();
+  if (!user) {
+    throw errors.notFound('User not found');
+  }
+
+  user.lockedUntil = null;
+  user.failedLoginCount = 0;
+  await user.save();
+
+  await recordFromRequest(req, {
+    action: 'user.unlock',
+    entity: 'User',
+    entityId: String(user._id),
+    after: { email: user.email },
+  });
+
+  res.json({ ok: true, data: { id: String(user._id), lockedUntil: null } });
 }
 
 export async function updateUserController(req: Request, res: Response): Promise<void> {

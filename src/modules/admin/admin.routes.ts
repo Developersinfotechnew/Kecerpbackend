@@ -16,6 +16,7 @@ import {
   deleteUserController,
   listManagersController,
   listUsersController,
+  unlockUserController,
   updateUserController,
 } from './user.controller.js';
 import {
@@ -42,6 +43,13 @@ adminRouter.patch(
   '/users/:id',
   requirePerm('admin:update'),
   asyncHandler(updateUserController),
+);
+
+// Lifts a brute-force lockout (lockedUntil + failedLoginCount) on one user.
+adminRouter.post(
+  '/users/:id/unlock',
+  requirePerm('admin:update'),
+  asyncHandler(unlockUserController),
 );
 
 /**
