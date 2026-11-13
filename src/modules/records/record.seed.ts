@@ -3601,6 +3601,29 @@ f('serviceLine', 'Service line', 'select', {
       }),
     ],
   },
+  {
+    // The MS-Project-style planner (spec v3). The tree, dependencies and dates
+    // live in 'plan' as flat JSON; the screen's engine computes start/finish,
+    // roll-up and critical path from it. One row = one saved plan; the
+    // project ref scopes the plans to a project (F9: multiple plans).
+    key: 'project_planner',
+    label: 'Project planner',
+    description:
+      'Phase/subtask schedules with finish-to-start dependencies, roll-up dates, critical path and a Gantt view. The plan is stored as JSON and computed in the browser; a summary is kept here for audit.',
+    permissionModule: 'project',
+    suite: 'epc',
+    icon: 'calendar',
+    refPrefix: 'PP',
+    titleField: 'name',
+    fields: [
+      f('project', 'Project', 'ref', { refType: 'project', required: true, listColumn: true, sortOrder: 10 }),
+      f('name', 'Plan name', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('startDate', 'Project start', 'date', { required: true, listColumn: true, sortOrder: 30 }),
+      // The flat task tree (ids, parent, name, dur, pct, preds, open). Hidden
+      // from the register table — the planner screen owns it.
+      f('plan', 'Plan (JSON)', 'textarea', { listColumn: false, sortOrder: 40 }),
+    ],
+  },
 ];
 
 /** Starter rows so a freshly seeded register is not empty. */
@@ -4381,6 +4404,27 @@ export const RECORD_SAMPLE_SEED: {
       dueDate: '2026-10-10',
       recurrence: 'None',
       status: 'In progress',
+    },
+  },
+  {
+    // A starter plan mirroring the spec §9 sample so the planner screen has
+    // something to open on a fresh database.
+    typeKey: 'project_planner',
+    projectCode: 'LKO',
+    data: {
+      name: 'Sample plan (spec)',
+      startDate: '2026-10-01',
+      plan: JSON.stringify([
+        { id: 1, p: null, name: 'Initiation & Approvals', dur: 1, pct: 0, pred: [], open: true },
+        { id: 2, p: 1, name: 'Kickoff meeting', dur: 3, pct: 100, pred: [], open: true },
+        { id: 3, p: 1, name: 'Board & budget approval', dur: 5, pct: 100, pred: [2], open: true },
+        { id: 4, p: 1, name: 'Site survey & soil study', dur: 7, pct: 100, pred: [2], open: true },
+        { id: 5, p: null, name: 'Engineering & Permits', dur: 1, pct: 0, pred: [], open: true },
+        { id: 6, p: 5, name: 'Process design', dur: 10, pct: 90, pred: [4], open: true },
+        { id: 7, p: 5, name: 'Detailed drawings', dur: 12, pct: 60, pred: [6], open: true },
+        { id: 8, p: 5, name: 'Environmental clearance', dur: 25, pct: 50, pred: [3], open: true },
+        { id: 9, p: 5, name: 'Pollution board NOC', dur: 14, pct: 20, pred: [8], open: true },
+      ]),
     },
   },
 ];
