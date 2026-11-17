@@ -412,6 +412,75 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
     ],
   },
   {
+    // Client's "BOQ Indent Desk": one row per indent, its item lines carried
+    // as a CR-11 table. Lines point at boq_register refs, so the desk screen
+    // can re-join them live (BOQ qty, rate, balance) at render and print
+    // time without the indent holding a stale copy of the BOQ.
+    key: 'boq_indents',
+    label: 'BOQ indents / PR',
+    description:
+      'Site purchase indents raised against the approved BOQ, one row per indent with its item lines. Indent quantities are checked against the BOQ balance so you cannot indent more than was bid.',
+    permissionModule: 'boq',
+    suite: 'epc',
+    icon: 'cart',
+    refPrefix: 'IND',
+    titleField: 'prNo',
+    fields: [
+      f('prNo', 'PR no', 'text', {
+        required: true,
+        listColumn: true,
+        sortOrder: 10,
+      }),
+      f('date', 'Date', 'date', {
+        required: true,
+        listColumn: true,
+        sortOrder: 20,
+      }),
+      f('needBy', 'Required by', 'date', {
+        listColumn: true,
+        sortOrder: 30,
+      }),
+      f('raisedBy', 'Raised by', 'text', {
+        listColumn: true,
+        sortOrder: 40,
+      }),
+      f('deliverySite', 'Delivery site', 'text', {
+        listColumn: false,
+        sortOrder: 50,
+      }),
+      f('priority', 'Priority', 'select', {
+        options: ['Low', 'Normal', 'Urgent'],
+        defaultValue: 'Normal',
+        listColumn: true,
+        sortOrder: 60,
+      }),
+      f('estValue', 'Est. value (₹)', 'currency', {
+        align: 'right',
+        listColumn: true,
+        sortOrder: 70,
+      }),
+      f('remarks', 'Remarks', 'textarea', {
+        listColumn: false,
+        sortOrder: 80,
+      }),
+      f('lines', 'Item lines', 'table', {
+        // Each line: { boqRef, qty } — the boq_register ref indented and the
+        // quantity. The desk caps qty at the BOQ balance before saving.
+        tableColumns: ['boqRef', 'qty'],
+        listColumn: false,
+        sortOrder: 90,
+      }),
+      f('status', 'Status', 'status', {
+        options: ['Draft', 'Submitted', 'Approved', 'Ordered', 'Rejected'],
+        required: true,
+        defaultValue: 'Draft',
+        align: 'right',
+        listColumn: true,
+        sortOrder: 100,
+      }),
+    ],
+  },
+  {
     key: 'purchase_requirements',
     label: 'Purchase requirements',
     description:

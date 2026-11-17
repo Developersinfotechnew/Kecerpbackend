@@ -511,6 +511,19 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 200,
   },
   {
+    // Client's "BOQ Indent Desk": indents raised against the BOQ balance,
+    // with the print-and-export formats. Sits right after the BOQ screen.
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/epc/boq-indent',
+    label: 'BOQ Indent Desk',
+    icon: 'cart',
+    description: 'Indents and PRs against the BOQ balance, with print and export formats.',
+    requiredPermission: 'boq:view',
+    modules: ['boq'],
+    sortOrder: 201,
+  },
+  {
     suite: 'epc',
     group: 'Commercial',
     path: '/epc/procure',
