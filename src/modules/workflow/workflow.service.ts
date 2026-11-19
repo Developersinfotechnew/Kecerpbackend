@@ -8,7 +8,7 @@ import { logger } from '../../core/logger/index.js';
 import { notify } from '../notifications/notification.service.js';
 import { User } from '../admin/user.model.js';
 import { Project } from '../project/project.model.js';
-import { DataRecord, type IRecord } from '../records/record.model.js';
+import { DataRecord, Counter, type IRecord } from '../records/record.model.js';
 import { RecordType, type IRecordType } from '../records/record-type.model.js';
 import { syncPoFromGrn } from '../records/record.service.js';
 import type { Priority } from './approval-instance.model.js';
@@ -477,6 +477,24 @@ export async function act(input: ActInput): Promise<{
         }
       }
 
+      // CR-28: vendor onboarding approval. The chain completing is what
+      // opens the vendor in the Vendor master. Never throws into the act
+      // path: a failure logs and the row stays for a manual retry.
+      if (instance.workflowKey === 'vendor_onboarding' && instance.entity === 'vendor_onboarding') {
+        try {
+          await runVendorOnboardingCreate(instance, {
+            id: String(input.actorId),
+            email: input.actorEmail,
+            name: input.actorName ?? '',
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'vendor onboarding auto-create failed',
+          );
+        }
+      }
+
       // Record status sync: when a chain on a transaction register completes,
       // flip the underlying record from "Pending approval" to its terminal
       // status. The record's data.status is the field the BOQ screen reads to
@@ -489,6 +507,19 @@ export async function act(input: ActInput): Promise<{
       const nextOrder = steps.find((st) => st.order > step.order)?.order;
       instance.currentStep = nextOrder ?? step.order + 1;
       instance.awaitingUser = null;
+
+      // DSR (client item 3): the project engineer's sign-off is what
+      // certifies the day's % completion. When that step approves, the typed
+      // number is written onto the planning task and sub task the report
+      // picked, so the plan reflects the verified progress, not the draft.
+      if (
+        mapped === 'approved' &&
+        instance.entity === 'dsr_entries' &&
+        workflow.key === 'dsr_approval' &&
+        step.role === 'projectengineer'
+      ) {
+        await syncDsrProgress(instance);
+      }
 
       // A DCI row should not sit on 'Requesting' while it is actually
       // waiting on the client's review code. The register's own word for that
@@ -1605,6 +1636,87 @@ async function runScopeChangeApply(
   await row.save();
 }
 
+/**
+ * CR-28: read the approved vendor_onboarding row and open the vendor in the
+ * Vendor master from its fields. Same shape as the onboarding auto-create:
+ * the row flips to Approved only when the master row actually landed, so a
+ * failed create is visible and retryable. A duplicate proposal (the vendor
+ * name already in the master) leaves the row Approved without a second row.
+ */
+async function runVendorOnboardingCreate(
+  instance: { entity: string; entityId: string },
+  actor: { id: string; email: string; name: string },
+): Promise<void> {
+  const row = await DataRecord.findOne({
+    typeKey: instance.entity,
+    ref: instance.entityId,
+    deletedAt: null,
+  }).exec();
+  if (!row) return;
+
+  const data = row.data as Record<string, unknown>;
+  const vendorName = String(data.vendor ?? '').trim();
+  if (!vendorName) return;
+
+  // The AVL and the master both key off the vendor name, so a name already
+  // in the master wins: no second row, just the approval recorded.
+  const existing = await DataRecord.findOne({
+    typeKey: 'vendor_master',
+    deletedAt: null,
+  }).where({ 'data.vendor': vendorName }).exec();
+
+  const doc = await Counter.findByIdAndUpdate(
+    'vendor_master',
+    { $inc: { seq: 1 } },
+    { new: true, upsert: true },
+  ).exec();
+  const seq = doc ? doc.seq : 1;
+
+  if (!existing) {
+    await DataRecord.create({
+      typeKey: 'vendor_master',
+      seq,
+      ref: `VND-${String(seq).padStart(4, '0')}`,
+      projectId: row.projectId ?? null,
+      clientId: null,
+      data: {
+        vendor: vendorName,
+        category: data.category,
+        contact: data.contact,
+        gstin: data.gstin,
+        bankAccountName: data.bankAccountName,
+        bankName: data.bankName,
+        bankAccountNo: data.bankAccountNo,
+        ifsc: data.ifsc,
+        // SOP flow: a chain-approved vendor is straight to Active — the
+        // Finance and Procurement Head steps of the chain are the SOP's
+        // verification and approval ladder.
+        status: 'Active',
+        // file fields store { url, name, size, mimetype }; pass the object
+        // through untouched when present, omit it when not.
+        ...(hasFileValue(data.cancelledCheque) ? { cancelledCheque: data.cancelledCheque } : {}),
+      },
+      createdBy: actor,
+      updatedBy: actor,
+      isActive: true,
+      deletedAt: null,
+    });
+  }
+
+  row.data = {
+    ...(row.data as Record<string, unknown>),
+    status: 'Approved',
+    ...(existing ? { remark: `Already in Vendor master as ${existing.ref}` } : {}),
+  };
+  await row.save();
+}
+
+// A file field is either absent or an object { url, name, ... }; the hook
+// copies it only when it actually holds a value.
+function hasFileValue(value: unknown): boolean {
+  return !!value && typeof value === 'object';
+}
+
 /** Marks an approval cancelled. Used when the document is withdrawn. */
 export async function cancel(instanceId: string, actorRole: string): Promise<void> {
   const instance = await ApprovalInstance.findOne({ _id: instanceId, deletedAt: null }).exec();
@@ -1634,6 +1746,94 @@ export async function cancel(instanceId: string, actorRole: string): Promise<voi
  * finds the row. Never throws into the act path — a failed sync is a data
  * inconsistency, not a reason to roll back the approval.
  */
+/**
+ * Client DSR log (item 3): when the project engineer signs off a daily site
+ * report, the day's typed % completion is what certifies the progress. This
+ * writes that number onto the planning task and the sub task the report
+ * picked, in both the WBS register (the task rows) and the project planner's
+ * stored plan (the Gantt node), so the plan reflects the verified number the
+ * engineer typed, not the report's draft.
+ *
+ * The DSR row stores the picked tasks as the WBS register's description text
+ * (the dropdown's title), so the match is by description. A missing field or
+ * an unmatchable task is a no-op, never a failure that would block the
+ * approval that just closed — a progress sync is a data nicety, not the
+ * decision.
+ */
+async function syncDsrProgress(instance: { entity: string; entityId: string; projectId?: unknown }): Promise<void> {
+  if (instance.entity !== 'dsr_entries') return;
+  const dsr = await DataRecord.findOne(
+    { typeKey: 'dsr_entries', ref: instance.entityId, deletedAt: null },
+  ).select('data').exec();
+  if (!dsr) return;
+
+  const data = dsr.data as Record<string, unknown>;
+  const pct = Number(data.percentComplete);
+  if (!Number.isFinite(pct) || !(pct >= 0)) return;
+  const clamped = Math.min(100, Math.round(pct));
+  const mainDesc = String(data.planTask ?? '').trim();
+  const subDesc = String(data.subTask ?? '').trim();
+  const targets = new Set([mainDesc, subDesc].filter((s) => s !== ''));
+  if (targets.size === 0) return;
+
+  // The task rows: every WBS row whose description names one of the picked
+  // tasks moves to the certified % and, once it is fully complete, its
+  // status word reads Completed like any settled row.
+  const wbs = await DataRecord.find({
+    typeKey: 'wbs_register',
+    deletedAt: null,
+    ...(instance.projectId ? { projectId: instance.projectId } : {}),
+    'data.description': { $in: [...targets] },
+  }).exec();
+  for (const row of wbs) {
+    try {
+      const patch: Record<string, unknown> = { 'data.progress': clamped };
+      if (clamped >= 100) patch['data.status'] = 'Completed';
+      await DataRecord.updateOne(
+        { _id: row._id },
+        { $set: patch },
+      ).exec();
+    } catch (err) {
+      logger.warn({ ref: row.ref, entity: 'wbs_register', err: String(err) }, 'DSR progress sync failed');
+    }
+  }
+
+  // The Gantt node: the freshest project_planner row's flat plan JSON. A
+  // node's name is its task's text, so the same description match finds it
+  // and stamps the pct. The write is the plan's own JSON, so the browser's
+  // CPM engine recomputes the roll-up from it on the next open.
+  try {
+    const plans = await DataRecord.find({
+      typeKey: 'project_planner',
+      deletedAt: null,
+      ...(instance.projectId ? { projectId: instance.projectId } : {}),
+    })
+      .select('data updatedAt')
+      .sort({ updatedAt: -1 })
+      .limit(1)
+      .exec();
+    const planDoc = plans[0];
+    const plan = String(planDoc?.data?.plan ?? '');
+    if (planDoc && plan) {
+      const nodes: Array<{ id: number; p: number | null; name: string; pct: number }> = JSON.parse(plan);
+      const hit = new Set<number>();
+      for (const n of nodes) {
+        const nm = String(n.name ?? '').trim();
+        if (targets.has(nm) || [...targets].some((t) => t.toLowerCase() === nm.toLowerCase())) {
+          n.pct = clamped;
+          hit.add(n.id);
+        }
+      }
+      if (hit.size > 0) {
+        planDoc.data = { ...(planDoc.data as Record<string, unknown>), plan: JSON.stringify(nodes) };
+        await planDoc.save();
+      }
+    }
+  } catch (err) {
+    logger.warn({ ref: instance.entityId, entity: 'dsr_entries', err: String(err) }, 'DSR plan-node progress sync failed');
+  }
+}
+
 async function syncRecordStatus(
   instance: { entity: string; entityId: string },
   outcome: 'approved' | 'rejected' | 'returned',
@@ -1691,6 +1891,10 @@ async function syncRecordStatus(
     // auto-create-project hook on chain completion is separate and already
     // in act(); this sync is what flips the row itself.
     'onboarding',
+    // CR-28: vendor onboarding. Same Raised / Under approval / Approved /
+    // Rejected vocabulary as the client onboarding row. Approval is handled
+    // by the auto-create hook; rejection and return sync here.
+    'vendor_onboarding',
     // Scope change (commercial verification -> CEO approval). The row's
     // words match onboarding's; the CR-25 apply hook on chain completion is
     // separate — this sync flips the row's own status.
@@ -1846,8 +2050,10 @@ async function syncRecordStatus(
   // Client onboarding rows sync into Raised / Under approval / Approved /
   // Rejected. Approval already flips the row via the auto-create hook (the
   // project create is what the flip is gated on); this sync covers the
-  // rejection and return outcomes the hook does not see.
-  if (instance.entity === 'onboarding') {
+  // rejection and return outcomes the hook does not see. Vendor onboarding
+  // (CR-28) shares the same vocabulary: its approval hook owns the
+  // "approved" flip; this branch owns reject and return for both rows.
+  if (instance.entity === 'onboarding' || instance.entity === 'vendor_onboarding') {
     const onboardingMap: Record<string, string> = {
       approved: 'Approved',
       rejected: 'Rejected',

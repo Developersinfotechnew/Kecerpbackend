@@ -116,10 +116,30 @@ export const ROLES: RoleSeed[] = [
     approvalLimit: 0,
     permissions: [
       'project:view', 'procurement:view', 'procurement:create',
-      'boq:view', 'omops:view', 'omops:create', 'omops:update',
+      'boq:view', 'boq:create', 'boq:update', 'omops:view', 'omops:create', 'omops:update',
       'cmms:view', 'cmms:create', 'cmms:update', 'quality:view',
       'quality:create', 'she:view', 'she:create', 'dms:view',
       'workflow:view', 'workflow:create',
+    ],
+  },
+  {
+    // Daily site report (client item 2): the technical reviewer between the
+    // site engineer who raises the report and the PM who owns it. The DSR
+    // chain runs site engineer -> project engineer -> project manager, and
+    // the % completion the engineer typed lands on the plan when this step
+    // approves. Project-scoped like the site engineer's own work.
+    name: 'projectengineer',
+    label: 'Project Engineer',
+    description: 'Technical reviewer: DSR reports between the site engineer and the PM, plus drawing and ITP review on own projects.',
+    projectScopeAll: false,
+    approvalLimit: 0,
+    permissions: [
+      'project:view',
+      'engineering:view',
+      'quality:view',
+      'omops:view', 'omops:create', 'omops:update',
+      'dms:view',
+      'workflow:view', 'workflow:create', 'workflow:approve',
     ],
   },
   {

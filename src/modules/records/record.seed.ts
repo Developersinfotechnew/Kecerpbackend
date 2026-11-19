@@ -54,6 +54,8 @@ function f(
     ...(rest.optionsFrom !== undefined ? { optionsFrom: rest.optionsFrom } : {}),
     ...(rest.optionsFromScope !== undefined ? { optionsFromScope: rest.optionsFromScope } : {}),
     ...(rest.optionsFromDetail !== undefined ? { optionsFromDetail: rest.optionsFromDetail } : {}),
+    ...(rest.optionsFromFilter !== undefined ? { optionsFromFilter: rest.optionsFromFilter } : {}),
+    ...(rest.createOptions !== undefined ? { createOptions: rest.createOptions } : {}),
   };
 }
 
@@ -496,6 +498,14 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         listColumn: true,
         sortOrder: 10,
       }),
+      // WIP Finance report (client): the committed column is read per
+      // discipline, so the requirement carries it.
+      f('discipline', 'Discipline', 'select', {
+        options: ['Process', 'Civil', 'Mechanical', 'Electrical', 'Instrumentation', 'Commissioning'],
+        defaultValue: 'Process',
+        listColumn: false,
+        sortOrder: 12,
+      }),
       f('priority', 'Priority', 'select', {
         options: ['High', 'Medium', 'Low'],
         defaultValue: 'Medium',
@@ -581,6 +591,15 @@ f('serviceLine', 'Service line', 'select', {
         defaultValue: 'EPC',
         listColumn: true,
         sortOrder: 11,
+      }),
+      // WIP Finance report (client): the committed column is read per
+      // discipline, so the PO carries its discipline. Optional: an older
+      // PO with no value reads on the project's "Other" row.
+      f('discipline', 'Discipline', 'select', {
+        options: ['Process', 'Civil', 'Mechanical', 'Electrical', 'Instrumentation', 'Commissioning'],
+        defaultValue: 'Process',
+        listColumn: false,
+        sortOrder: 12,
       }),
       f('value', 'PO value (₹L)', 'currency', {
         align: 'right',
@@ -775,6 +794,14 @@ f('serviceLine', 'Service line', 'select', {
         options: ['EPC', 'PMC', 'EPTP', 'O&M'],
         defaultValue: 'EPC', listColumn: true, sortOrder: 30,
       }),
+      // WIP Finance report (client): the remaining-order-plan column is
+      // read per discipline, so the plan line carries it.
+      f('discipline', 'Discipline', 'select', {
+        options: ['Process', 'Civil', 'Mechanical', 'Electrical', 'Instrumentation', 'Commissioning'],
+        defaultValue: 'Process',
+        listColumn: false,
+        sortOrder: 35,
+      }),
       f('requiredOnSite', 'Required on site', 'date', { required: true, listColumn: true, sortOrder: 40 }),
       f('manufacturingDays', 'Manufacturing (days)', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 50 }),
       f('inspectionDays', 'Inspection (days)', 'number', { align: 'right', min: 0, listColumn: false, sortOrder: 60 }),
@@ -900,6 +927,43 @@ f('serviceLine', 'Service line', 'select', {
         // Client approved = on the AVL for the scope, Client rejected.
         options: ['Draft', 'Under review', 'Client approved', 'Client rejected'],
         required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+    ],
+  },
+
+  // CR-28: vendor onboarding. A new vendor is proposed (identity, GST, bank,
+  // category); Finance verifies GSTIN and bank, the Procurement Head
+  // approves. Approval auto-creates the Vendor master row from these
+  // fields (same shape as onboarding auto-creates its project). No AVL
+  // entry yet — that is the separate client-approval step above.
+  {
+    key: 'vendor_onboarding',
+    label: 'Vendor onboarding',
+    description:
+      'CR-28: propose a new vendor. Finance verifies GSTIN and bank details, Procurement Head approves; approval opens the vendor in the Vendor master. An AVL recommendation stays its own register and its own client approval.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'user',
+    refPrefix: 'VOB',
+    titleField: 'vendor',
+    fields: [
+      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('category', 'Category', 'select', {
+        options: ['Equipment', 'Material', 'Services', 'Construction', 'IT/Instrumentation', 'Mixed'],
+        required: true, listColumn: true, sortOrder: 20,
+      }),
+      f('contact', 'Contact', 'text', { required: true, listColumn: true, sortOrder: 30 }),
+      f('gstin', 'GSTIN', 'text', { required: true, listColumn: true, sortOrder: 40 }),
+      f('bankAccountName', 'Account holder name', 'text', {
+        required: true, listColumn: false, sortOrder: 50,
+      }),
+      f('bankName', 'Bank', 'text', { required: true, listColumn: false, sortOrder: 60 }),
+      f('bankAccountNo', 'Account number', 'text', { required: true, listColumn: false, sortOrder: 70 }),
+      f('ifsc', 'IFSC', 'text', { required: true, listColumn: false, sortOrder: 80 }),
+      f('cancelledCheque', 'Cancelled cheque', 'file', { listColumn: false, sortOrder: 90 }),
+      f('status', 'Status', 'status', {
+        options: ['Raised', 'Under approval', 'Approved', 'Rejected'],
+        required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 100,
       }),
     ],
   },
@@ -1119,27 +1183,59 @@ f('serviceLine', 'Service line', 'select', {
       f('date', 'Date', 'date', { required: true, listColumn: true, sortOrder: 10 }),
       f('activity', 'Activity', 'text', { required: true, listColumn: true, sortOrder: 20 }),
       // Client log: the DSR is also part of the activity/task plan. The
-      // site engineer selects the task from the plan, not types it: the
-      // dropdown lists this project's WBS activities (project-scoped live
+      // site engineer selects the main task from the plan, not types it:
+      // the dropdown lists this project's WBS (project-scoped live
       // options), so the day's report maps to a plan row.
-      f('planTask', 'Task / activity from plan (WBS code)', 'select', {
+      f('planTask', 'Main task / phase (WBS code)', 'select', {
         listColumn: true,
         sortOrder: 25,
         optionsFrom: 'wbs_register',
         optionsFromScope: 'project',
       }),
+      // Client log (item 1): the second dropdown lists the sub tasks of the
+      // main task just chosen — "1 containing phase (main WBS) and another
+      // containing tasks (sub task)". It is the same WBS register, narrowed
+      // to the rows whose parent is the chosen main task's WBS code.
+      f('subTask', 'Sub task (WBS code)', 'select', {
+        listColumn: true,
+        sortOrder: 26,
+        optionsFrom: 'wbs_register',
+        optionsFromScope: 'project',
+        // Narrow the WBS list to the rows whose parent is the main task the
+        // engineer just picked. planTask holds the main task's description
+        // title, so the filter identifies it through the same title and
+        // matches its wbsCode against the sub rows' parentCode.
+        optionsFromFilter: { fromField: 'planTask', matchField: 'parentCode', sourceKey: 'wbsCode' },
+      }),
+      // Client log (item 3): the site engineer types the day's % completion
+      // for the picked task. When the report's chain is approved by the
+      // project engineer, that number is what the planning row and the task
+      // activity are updated with.
+      f('percentComplete', '% complete', 'percent', {
+        align: 'right',
+        min: 0,
+        max: 100,
+        listColumn: true,
+        sortOrder: 27,
+      }),
       f('item', 'Item', 'text', { listColumn: true, sortOrder: 30 }),
       f('received', 'Received', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 40 }),
       f('consumed', 'Consumed', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 50 }),
-      f('bookedTo', 'Booked to activity', 'text', { listColumn: false, sortOrder: 60 }),
       f('manpower', 'Manpower', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 70 }),
       f('hoursLost', 'Hours lost', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 80 }),
       f('reason', 'Reason', 'textarea', { listColumn: false, sortOrder: 90 }),
-      f('images', 'Site images', 'file', { listColumn: false, sortOrder: 95 }),
+      // Client log (item 7): a DSR carries every site photo of the day, not
+      // one — the picker takes a whole batch.
+      f('images', 'Site images', 'files', { listColumn: false, sortOrder: 95 }),
       // A DSR row moves WIP until it is raised, Requesting while its chain is
       // open, then a single outcome word: Approved, Query raised or Reversed.
+      // Client log (item 6): the add form offers exactly one entry word —
+      // "Submit for approval". It is not a stored status: create rewrites it
+      // to WIP, the chain stamps Requesting, and the full set stays on the
+      // edit form, the chips and the validation.
       f('status', 'Status', 'status', {
         options: ['WIP', 'Requesting', 'Approved', 'Rejected', 'Query raised'],
+        createOptions: ['Submit for approval'],
         required: true, defaultValue: 'WIP', align: 'right', listColumn: true, sortOrder: 100,
       }),
     ],
@@ -1369,6 +1465,10 @@ f('serviceLine', 'Service line', 'select', {
       f('returned', 'Returned', 'number', { align: 'right', listColumn: true, sortOrder: 50 }),
       f('rate', 'Rate (₹)', 'currency', { align: 'right', listColumn: false, sortOrder: 60 }),
       f('minStock', 'Min stock', 'number', { align: 'right', listColumn: false, sortOrder: 70 }),
+      // Other Requirements (client): the inventory report shows stock per
+      // selected date, so a stock line carries the as-of date it was taken.
+      f('asOf', 'As of date', 'date', { listColumn: false, sortOrder: 74 }),
+      f('remark', 'Remarks', 'text', { listColumn: false, sortOrder: 75 }),
       f('status', 'Status', 'status', {
         options: ['In stock', 'Low stock', 'Out of stock', 'On order'],
         required: true, defaultValue: 'In stock', align: 'right', listColumn: true, sortOrder: 80,
@@ -1400,6 +1500,14 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: false,
         sortOrder: 11,
       }),
+      // WIP Finance report (client): the actual column is read per
+      // discipline, so the receipt carries it.
+      f('discipline', 'Discipline', 'select', {
+        options: ['Process', 'Civil', 'Mechanical', 'Electrical', 'Instrumentation', 'Commissioning'],
+        defaultValue: 'Process',
+        listColumn: false,
+        sortOrder: 12,
+      }),
       f('item', 'Item', 'text', { required: true, listColumn: true, sortOrder: 20 }),
       f('quantity', 'Qty', 'number', { align: 'right', listColumn: true, sortOrder: 30 }),
       f('receivedOn', 'Date', 'date', { listColumn: true, sortOrder: 40 }),
@@ -1421,6 +1529,10 @@ f('serviceLine', 'Service line', 'select', {
         options: ['Pending inspection', 'Accepted', 'Part accepted', 'Rejected'],
         required: true, defaultValue: 'Pending inspection', align: 'right', listColumn: true, sortOrder: 60,
       }),
+      // Other Requirements (client): the GRN report reads Amount and
+      // Remarks per receipt, so the row carries them.
+      f('amount', 'Amount (₹L)', 'currency', { align: 'right', listColumn: false, sortOrder: 70 }),
+      f('remark', 'Remarks', 'text', { listColumn: false, sortOrder: 80 }),
     ],
   },
   {
@@ -1462,6 +1574,18 @@ f('serviceLine', 'Service line', 'select', {
     refPrefix: 'MI',
     titleField: 'item',
     fields: [
+      // The item is picked from a PO, not typed: selecting the PO reflects its
+      // item (and quantity as a starting point) onto the issue, the way the
+      // GRN's PO reference does. No hand-typed item name means the variation
+      // consumption value can match the issue back to its PO's rate exactly,
+      // never by a fuzzy item spelling.
+      f('poRef', 'PO reference', 'select', {
+        listColumn: true,
+        sortOrder: 15,
+        optionsFrom: 'raise_po',
+        optionsFromScope: 'project',
+        optionsFromDetail: { item: 'item', quantity: 'quantity' },
+      }),
       f('item', 'Item', 'text', { required: true, listColumn: true, sortOrder: 10 }),
       f('quantity', 'Qty', 'number', { required: true, align: 'right', min: 0, listColumn: true, sortOrder: 20 }),
       f('unit', 'Unit', 'text', { listColumn: true, sortOrder: 30 }),
@@ -1470,6 +1594,9 @@ f('serviceLine', 'Service line', 'select', {
       f('issuedBy', 'Issued by (store / site)', 'text', { listColumn: true, sortOrder: 60 }),
       f('issuedOn', 'Date', 'date', { listColumn: true, sortOrder: 70 }),
       f('remark', 'Remark', 'textarea', { listColumn: false, sortOrder: 80 }),
+      // Other Requirements (client): the consumption report reads Amount
+      // per issue, so the row carries it (₹L, whole numbers as everywhere).
+      f('amount', 'Amount (₹L)', 'currency', { align: 'right', listColumn: false, sortOrder: 85 }),
       f('status', 'Status', 'status', {
         // Open is the pre-chain word; Requesting is the in-flight word the
         // chain stamps on open; Issued is the approved outcome; Rejected the
@@ -1556,21 +1683,20 @@ f('serviceLine', 'Service line', 'select', {
       f('docNo', 'Document no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
       f('title', 'Title', 'text', { required: true, listColumn: true, sortOrder: 20 }),
       f('docType', 'Document type', 'select', {
-        options: ['BFD', 'PFD', 'P&ID', 'Civil drawing', 'PDS', 'Equipment datasheet', 'Electrical SLD', 'Instrumentation', 'Interlock', 'Vendor drawing', 'Calculation sheet', 'FAT report', 'SAT report', 'As-built', 'SOP', 'O&M manual', 'Other'],
-        // Hidden from the table (doc type, WBS, discipline, rev, purpose and
-        // review code all live on the row); they stay in the Details view.
-        defaultValue: 'Other', listColumn: false, sortOrder: 25,
+        // Client DCI spec col 5: the document class list. Attachments may
+        // be .DWG / .PDF / .XLS / .DOCX / .JPEG / .PNG / .JPEG (file field).
+        options: ['Dwg', 'PDS', 'Mass Balance', 'PFD', 'BFD', 'P&ID', 'HAZOP', 'Contractual agreement'],
+        defaultValue: 'Dwg', listColumn: true, sortOrder: 25,
       }),
       f('wbs', 'WBS', 'text', { listColumn: false, sortOrder: 28 }),
       f('discipline', 'Discipline', 'select', {
-        options: ['P&ID', 'Plot plan', 'Isometric', 'Structural', 'Civil', 'Electrical', 'HVAC', 'Material', 'Commissioning'],
+        // Client DCI spec col 4: the discipline drop-down list.
+        options: ['Process', 'Civil', 'Mechanical', 'Electrical', 'Instrumentation', 'Procurement', 'Finance', 'Legal', 'Commercial', 'General'],
         listColumn: false, sortOrder: 30,
       }),
       f('rev', 'Rev', 'text', { listColumn: false, sortOrder: 40 }),
-      f('purpose', 'Purpose', 'select', {
-        options: ['For approval', 'For information', 'For comment', 'For construction'],
-        defaultValue: 'For approval', listColumn: false, sortOrder: 50,
-      }),
+      // Client DCI spec col 8: purpose is manual entry, not a drop-down.
+      f('purpose', 'Purpose', 'text', { listColumn: false, sortOrder: 50 }),
       f('reviewCode', 'Review code', 'select', {
         options: ['A', 'B', 'C', 'D', 'N'],
         align: 'right', listColumn: false, sortOrder: 60,
@@ -1584,8 +1710,24 @@ f('serviceLine', 'Service line', 'select', {
       f('clientRemarks', 'Client remarks (revision after remarks)', 'textarea', { listColumn: false, sortOrder: 95 }),
       f('dueBack', 'Due back', 'date', { listColumn: true, sortOrder: 100 }),
       f('transmittal', 'Transmittal', 'text', { listColumn: false, sortOrder: 110 }),
+      // Client DCI spec col 11: progress percentage, a drop-down in
+      // multiples of 10 from 0 to 100. Off the list (the 7+status cap) —
+      // it lives in Details; the derived Variance / Alert columns carry
+      // the schedule signal on the list view.
+      f('progress', 'Progress %', 'select', {
+        options: ['0', '10', '20', '30', '40', '50', '60', '70', '80', '90', '100'],
+        defaultValue: '0', align: 'right', listColumn: false, sortOrder: 115,
+      }),
+      // Client DCI spec col 12: planned submission (calendar). Variance is
+      // derived at read time: actual minus planned days.
+      f('plannedSubmission', 'Planned submission', 'date', { listColumn: false, sortOrder: 116 }),
+      // Client DCI spec col 13: actual submission (calendar input).
+      f('actualSubmission', 'Actual submission', 'date', { listColumn: false, sortOrder: 117 }),
       f('status', 'Status', 'status', {
-        options: ['WIP', 'Requesting', 'In client review', 'Awaiting review', 'Issued', 'Overdue', 'Approved', 'Rejected', 'IFC', 'AFC', 'Returned', 'Superseded', 'Withdrawn'],
+        // Union: the register's own words stay; the client DCI spec's
+        // draft / submitted / waiting-for-approval words are added so the
+        // spec's drop-down reads verbatim. No replacement.
+        options: ['WIP', 'Requesting', 'In client review', 'Awaiting review', 'Issued', 'Overdue', 'Approved', 'Rejected', 'IFC', 'AFC', 'Returned', 'Superseded', 'Withdrawn', 'Draft', 'Submitted', 'Waiting for approval'],
         required: true, defaultValue: 'WIP', align: 'right', listColumn: true, sortOrder: 120,
       }),
       f('file', 'Upload document', 'file', { listColumn: true, sortOrder: 22 }),
@@ -2457,6 +2599,14 @@ f('serviceLine', 'Service line', 'select', {
       f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
       f('vendor', 'Vendor', 'select', { required: true, listColumn: true, sortOrder: 11, optionsFrom: 'vendor_master' }),
       f('amount', 'Amount (₹L)', 'currency', { required: true, align: 'right', listColumn: true, sortOrder: 20 }),
+      // WIP Finance report (client): the actual column is read per
+      // discipline, so the advance carries the PO's discipline.
+      f('discipline', 'Discipline', 'select', {
+        options: ['Process', 'Civil', 'Mechanical', 'Electrical', 'Instrumentation', 'Commissioning'],
+        defaultValue: 'Process',
+        listColumn: false,
+        sortOrder: 25,
+      }),
       f('bankGuarantee', 'Bank guarantee checked', 'select', {
         options: ['Yes', 'No'],
         required: true, defaultValue: 'No', listColumn: true, sortOrder: 30,

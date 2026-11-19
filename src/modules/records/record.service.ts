@@ -32,6 +32,9 @@ export interface Actor {
   id: string;
   email: string;
   name: string;
+  /** The caller's role name. Optional: not every write path has one, and
+   * only the DSR unfreeze rule reads it. */
+  role?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -120,6 +123,8 @@ function emptyValue(field: IRecordField): unknown {
       return false;
     case 'table':
       return [];
+    case 'files':
+      return [];
     case 'status':
       return field.defaultValue || field.options[0] || '';
     case 'select':
@@ -171,8 +176,13 @@ function coerce(field: IRecordField, raw: unknown): Coerced {
     case 'select':
     case 'status': {
       const s = String(raw);
-      if (field.options.length > 0 && !field.options.includes(s)) {
-        return { value: null, error: `${field.label} must be one of: ${field.options.join(', ')}` };
+      // A create-only word (createOptions) is a legitimate entry value even
+      // though it is not a stored status word — createRecord rewrites it to
+      // the field's default below. Accept it here so the add form's single
+      // path ("Submit for approval") validates, not 400s.
+      const allowed = [...field.options, ...(field.createOptions ?? [])];
+      if (allowed.length > 0 && !allowed.includes(s)) {
+        return { value: null, error: `${field.label} must be one of: ${allowed.join(', ')}` };
       }
       return { value: s };
     }
@@ -215,6 +225,30 @@ function coerce(field: IRecordField, raw: unknown): Coerced {
           mimetype: typeof obj.mimetype === 'string' ? obj.mimetype.slice(0, 120) : '',
         },
       };
+    }
+
+    // Several documents / images: an array of the same small descriptor a
+    // `file` field stores. A legacy single descriptor is normalised to a
+    // one-item array so an old row still reads. Each member is validated;
+    // one bad member fails the field, not silently dropped.
+    case 'files': {
+      const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+      const members = list.map((m) => {
+        const obj = m as { url?: unknown; name?: unknown; size?: unknown; mimetype?: unknown } | null;
+        if (!obj || typeof obj !== 'object') {
+          return null;
+        }
+        return {
+          url: typeof obj.url === 'string' ? obj.url : '',
+          name: typeof obj.name === 'string' ? obj.name.slice(0, 200) : '',
+          size: typeof obj.size === 'number' ? obj.size : 0,
+          mimetype: typeof obj.mimetype === 'string' ? obj.mimetype.slice(0, 120) : '',
+        };
+      });
+      if (members.some((m) => m === null)) {
+        return { value: null, error: `${field.label} is not a valid file list` };
+      }
+      return { value: members };
     }
 
     case 'text': {
@@ -813,7 +847,7 @@ async function rollNextPm(scheduleRow: IRecord): Promise<void> {
   logger.info({ assetRef, nextDue, queued: !open }, 'PM loop rolled to next occurrence');
 }
 
-async function assertRecordNotApproved(typeKey: string, record: IRecord): Promise<void> {
+async function assertRecordNotApproved(typeKey: string, record: IRecord, actorRole?: string): Promise<void> {
   const inst = await ApprovalInstance.findOne({
     entity: typeKey,
     entityId: record.ref,
@@ -823,6 +857,11 @@ async function assertRecordNotApproved(typeKey: string, record: IRecord): Promis
     .select('id')
     .exec();
   if (!inst) return;
+  // Client DSR log (item 5): once the chain approves a daily site report the
+  // row is frozen — but the project manager is the one correction path. The
+  // PM alone may still edit or delete the report; every other role,
+  // including the project engineer who signed it off, is locked out.
+  if (typeKey === 'dsr_entries' && actorRole === 'projectmanager') return;
   throw errors.forbidden(
     `This record has been approved and is frozen. Editing or deleting it would rewrite an approved fact — a correction is a new record, not a change to this one.`,
   );
@@ -894,6 +933,14 @@ export async function createRecord(
 ): Promise<IRecord> {
   const rawData = (input.data ?? {}) as Record<string, unknown>;
   const data = validateData(type, rawData, { partial: false });
+
+  // Client DSR log (item 6): the add form's single entry word, "Submit for
+  // approval", is a verb, not a stored status. The row is born in the
+  // register's own pre-chain word and the chain stamps it in flight, so the
+  // stored vocabulary never carries the form's phrasing.
+  if (type.key === 'dsr_entries' && data.status === 'Submit for approval') {
+    data.status = 'WIP';
+  }
 
   // Client log: an NCR/CAR cannot be closed with its CAPA blank.
   assertNcrCapaComplete(type.key, data);
@@ -1026,8 +1073,9 @@ export async function updateRecord(
   if ('projectId' in input) record.projectId = normaliseId(input.projectId);
   if ('clientId' in input) record.clientId = normaliseId(input.clientId);
 
-  // An approved chain freezes the row for every user, on every route.
-  await assertRecordNotApproved(type.key, record);
+  // An approved chain freezes the row for every user, on every route. The
+  // DSR is the exception: the project manager may still correct a report.
+  await assertRecordNotApproved(type.key, record, actor.role);
 
   record.updatedBy = actor;
   await record.save();
@@ -1058,7 +1106,8 @@ export async function softDeleteRecord(record: IRecord, actor: Actor): Promise<v
     assertTaskEditable(record, 'tasks', {});
   }
   // An approved record is frozen: deletion would rewrite an approved fact.
-  await assertRecordNotApproved(record.typeKey, record);
+  // Same DSR exception as the edit path — the PM alone may delete it.
+  await assertRecordNotApproved(record.typeKey, record, actor.role);
   record.deletedAt = new Date();
   record.updatedBy = actor;
   await record.save();

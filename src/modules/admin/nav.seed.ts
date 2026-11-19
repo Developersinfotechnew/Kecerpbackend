@@ -692,6 +692,19 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 220,
   },
   {
+    // CR-28: propose a new vendor. Finance verifies, Procurement Head
+    // approves; the approval opens the vendor in the Vendor master.
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/registers/vendor_onboarding',
+    label: 'Vendor onboarding',
+    icon: 'user',
+    description: 'Propose a new vendor: GSTIN and bank verified by Finance, approved by Procurement.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 221,
+  },
+  {
     suite: 'epc',
     group: 'Commercial',
     path: '/epc/costing',

@@ -194,11 +194,14 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
   {
     key: 'dsr_approval',
     label: 'DSR approval',
-    description: 'Daily site report: site engineer submits, project manager approves.',
+    description: 'Daily site report: site engineer submits, project engineer reviews, project manager approves.',
     entity: 'dsr',
     steps: [
       { order: 1, name: 'Site engineer', role: 'siteengineer', minAmount: 0, maxAmount: 0, parallel: false },
-      { order: 2, name: 'Project manager', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+      // Client item 2: a new Project Engineer role owns the technical review
+      // step, between the raiser and the PM.
+      { order: 2, name: 'Project engineer', role: 'projectengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 3, name: 'Project manager', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 
@@ -452,6 +455,23 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     steps: [
       { order: 1, name: 'PM review of controls', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
       { order: 2, name: 'Management sanction', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
+  // ── CR-28: vendor onboarding ─────────────────────────────────────────
+  // A proposed vendor walks Finance (GSTIN and bank verification), then the
+  // Procurement Head. No rupee amount — the chain is role-driven at 0.
+  // Approval auto-creates the Vendor master row from the onboarding fields
+  // (the hook is in act(), next to the onboarding auto-create).
+  {
+    key: 'vendor_onboarding',
+    label: 'Vendor onboarding',
+    description:
+      'CR-28: onboarding a new vendor. Finance verifies GSTIN and bank, Procurement Head approves; the vendor is opened in the Vendor master.',
+    entity: 'vendor_onboarding',
+    steps: [
+      { order: 1, name: 'Finance verification of GSTIN and bank', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Procurement Head approval', role: 'procurement', minAmount: 0, maxAmount: 0, parallel: false },
     ],
   },
 ];

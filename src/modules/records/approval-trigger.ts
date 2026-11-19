@@ -219,6 +219,14 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     amountField: 'value',
     toRupees: 0,
   },
+  // CR-28: vendor onboarding. Finance verifies GSTIN and bank, the
+  // Procurement Head approves. No rupee amount (role-driven) at 0; the
+  // approval hook opens the Vendor master row from these fields.
+  vendor_onboarding: {
+    workflowKey: 'vendor_onboarding',
+    amountField: 'value',
+    toRupees: 0,
+  },
 };
 
 /**
@@ -482,6 +490,13 @@ export async function startChainForRecord(
       { $set: { 'data.stage': 'Commercial approval' } },
     ).exec();
   } else if (result.id && typeKey === 'onboarding') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Under approval' } },
+    ).exec();
+  } else if (result.id && typeKey === 'vendor_onboarding') {
+    // CR-28: the proposed vendor parks with Finance / Procurement, same
+    // "Under approval" word the onboarding row uses.
     await DataRecord.updateOne(
       { typeKey, ref: record.ref, deletedAt: null },
       { $set: { 'data.status': 'Under approval' } },

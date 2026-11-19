@@ -37,7 +37,9 @@ import { notifyForRecord } from './notification-trigger.js';
 function actorOf(req: Request): Actor {
   const user = req.user;
   if (!user) throw errors.unauthenticated();
-  return { id: user.id, email: user.email, name: user.name };
+  // The role rides with the actor: the DSR freeze exception reads it to let
+  // only the project manager correct an approved report.
+  return { id: user.id, email: user.email, name: user.name, role: user.role };
 }
 
 /**

@@ -27,6 +27,12 @@ export const FIELD_TYPES = [
   'boolean',
   'file',
   /**
+   * Multiple documents / images. The value is an array of the same small
+   * descriptors a `file` field stores (url, name, size, mimetype). A legacy
+   * single descriptor is read back as a one-item array.
+   */
+  'files',
+  /**
    * CR-11: an inline table. The value is an array of plain objects; the
    * `tableColumns` list on the field declares which keys each row carries.
    * The DPR uses it for "activities done today" and "hindrances / delays".
@@ -72,6 +78,26 @@ export interface IRecordField {
    * receipt reads exactly what the PO bought.
    */
   optionsFromDetail?: Record<string, string>;
+
+  /**
+   * Linked dropdown: when a select field is fed from a register, its option
+   * list can be narrowed to the source rows whose `matchField` equals the
+   * chosen row's `sourceKey` of another, sibling select in the same form
+   * (`fromField`). The DSR's sub-task picker lists only the WBS tasks whose
+   * parent is the main task the engineer just chose — "1 containing the
+   * phase (main WBS), another containing the tasks (sub task)".
+   */
+  optionsFromFilter?: { fromField: string; matchField: string; sourceKey?: string };
+
+  /**
+   * The options a status/select field shows on the ADD form when the client
+   * wants a single path in (the DSR add form shows only "Submit for
+   * approval"). The edit form and the register's chip keep the full
+   * `options` set, and validation runs against `options`, so every create
+   * word must also live in `options`. Empty/absent = the create form shows
+   * the full set, as before.
+   */
+  createOptions?: string[];
 
   /** Target collection for `ref`. Empty string for every other type. */
   refType: RefTarget | '';
@@ -152,6 +178,8 @@ const fieldSchema = new Schema<IRecordField>(
     optionsFrom: { type: String, default: undefined },
     optionsFromScope: { type: String, default: undefined },
     optionsFromDetail: { type: Object, default: undefined },
+    optionsFromFilter: { type: Object, default: undefined },
+    createOptions: { type: [String], default: undefined },
 
     refType: { type: String, enum: [...REF_TARGETS, ''], default: '' },
 
