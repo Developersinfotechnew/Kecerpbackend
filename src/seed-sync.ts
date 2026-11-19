@@ -258,6 +258,22 @@ async function syncNavEntries(): Promise<void> {
     pruned += 1;
   }
 
+  // Obsolete alias rows. The "Project planner" sidebar row pointed at the
+  // same screen as "Planning and tasks" (/epc/planning), so it was a
+  // duplicate. It lived in the DB, not the seed, so the register prune
+  // above never saw it; deactivate it on boot. Deactivate, not delete —
+  // the /epc/project-planner redirect page still serves any old deep link.
+  const OBSOLETE_NAV_PATHS = ['/epc/project-planner'];
+  const stale = await NavEntry.find({
+    path: { $in: OBSOLETE_NAV_PATHS },
+    isActive: true,
+  }).exec();
+  for (const entry of stale) {
+    entry.isActive = false;
+    await entry.save();
+    pruned += 1;
+  }
+
   logger.info({ upserted, pruned }, 'nav entries synced');
 }
 
