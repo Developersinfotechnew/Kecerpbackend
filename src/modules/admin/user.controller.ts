@@ -202,6 +202,7 @@ export async function updateUserController(req: Request, res: Response): Promise
 
   const body = req.body as {
     name?: string;
+    email?: string;
     role?: string;
     isActive?: boolean;
     projectIds?: string[];
@@ -216,6 +217,7 @@ export async function updateUserController(req: Request, res: Response): Promise
 
   const before = {
     name: user.name,
+    email: user.email,
     role: user.roleName,
     isActive: user.isActive,
     projectScopeAll: user.projectScopeAll,
@@ -223,6 +225,25 @@ export async function updateUserController(req: Request, res: Response): Promise
   };
 
   if (body.name !== undefined) user.name = String(body.name).trim();
+
+  // Email is the login id, so a change has to stay unique. Check before the
+  // write: the unique index would throw a raw duplicate-key error otherwise,
+  // which reads to the admin as a server fault rather than "that email is
+  // taken". The audit trail records the old address.
+  if (body.email !== undefined) {
+    const nextEmail = String(body.email).toLowerCase().trim();
+    if (!nextEmail) {
+      throw errors.validation('Email cannot be blank');
+    }
+    if (nextEmail !== user.email) {
+      const clash = await User.findOne({ email: nextEmail, deletedAt: null }).exec();
+      if (clash) {
+        throw errors.conflict('A user with this email already exists', { email: nextEmail });
+      }
+      user.email = nextEmail;
+    }
+  }
+
   if (body.isActive !== undefined) user.isActive = Boolean(body.isActive);
 
   if (body.role !== undefined && body.role !== user.roleName) {
@@ -262,6 +283,7 @@ export async function updateUserController(req: Request, res: Response): Promise
 
   const after = {
     name: user.name,
+    email: user.email,
     role: user.roleName,
     isActive: user.isActive,
     projectScopeAll: user.projectScopeAll,

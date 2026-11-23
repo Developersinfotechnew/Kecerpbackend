@@ -1765,16 +1765,36 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
   const dsr = await DataRecord.findOne(
     { typeKey: 'dsr_entries', ref: instance.entityId, deletedAt: null },
   ).select('data').exec();
-  if (!dsr) return;
+  if (!dsr) {
+    logger.warn({ ref: instance.entityId }, 'DSR progress sync: DSR row not found');
+    return;
+  }
 
   const data = dsr.data as Record<string, unknown>;
   const pct = Number(data.percentComplete);
-  if (!Number.isFinite(pct) || !(pct >= 0)) return;
-  const clamped = Math.min(100, Math.round(pct));
   const mainDesc = String(data.planTask ?? '').trim();
   const subDesc = String(data.subTask ?? '').trim();
+  logger.info(
+    {
+      ref: instance.entityId,
+      projectId: instance.projectId ? String(instance.projectId) : '(none)',
+      percentCompleteRaw: data.percentComplete,
+      planTask: mainDesc,
+      subTask: subDesc,
+    },
+    'DSR progress sync: read DSR row',
+  );
+
+  if (!Number.isFinite(pct) || !(pct >= 0)) {
+    logger.warn({ ref: instance.entityId, raw: data.percentComplete }, 'DSR progress sync: % complete missing or invalid');
+    return;
+  }
+  const clamped = Math.min(100, Math.round(pct));
   const targets = new Set([mainDesc, subDesc].filter((s) => s !== ''));
-  if (targets.size === 0) return;
+  if (targets.size === 0) {
+    logger.warn({ ref: instance.entityId }, 'DSR progress sync: no planTask / subTask picked');
+    return;
+  }
 
   // The task rows: every WBS row whose description names one of the picked
   // tasks moves to the certified % and, once it is fully complete, its
@@ -1785,6 +1805,10 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
     ...(instance.projectId ? { projectId: instance.projectId } : {}),
     'data.description': { $in: [...targets] },
   }).exec();
+  logger.info(
+    { ref: instance.entityId, targets: [...targets], wbsMatches: wbs.length, clamped },
+    'DSR progress sync: WBS rows matched',
+  );
   for (const row of wbs) {
     try {
       const patch: Record<string, unknown> = { 'data.progress': clamped };
@@ -1814,6 +1838,15 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
       .exec();
     const planDoc = plans[0];
     const plan = String(planDoc?.data?.plan ?? '');
+    logger.info(
+      {
+        ref: instance.entityId,
+        plannerRows: plans.length,
+        hasPlanJson: plan.length > 0,
+        nodeCount: plan ? (JSON.parse(plan) as unknown[]).length : 0,
+      },
+      'DSR progress sync: read planner row',
+    );
     if (planDoc && plan) {
       const nodes: Array<{ id: number; p: number | null; name: string; pct: number }> = JSON.parse(plan);
       const hit = new Set<number>();
@@ -1824,9 +1857,18 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
           hit.add(n.id);
         }
       }
+      logger.info(
+        { ref: instance.entityId, planNodesHit: hit.size, planNodeIds: [...hit] },
+        'DSR progress sync: planner nodes matched',
+      );
       if (hit.size > 0) {
-        planDoc.data = { ...(planDoc.data as Record<string, unknown>), plan: JSON.stringify(nodes) };
+        // planDoc.data is a Mongoose subdocument; assigning a new plain
+        // object does not mark the field dirty, so save() silently no-ops.
+        // set() + markModified() forces Mongoose to persist the new plan.
+        planDoc.set('data.plan', JSON.stringify(nodes));
+        planDoc.markModified('data');
         await planDoc.save();
+        logger.info({ ref: instance.entityId }, 'DSR progress sync: planner plan saved');
       }
     }
   } catch (err) {

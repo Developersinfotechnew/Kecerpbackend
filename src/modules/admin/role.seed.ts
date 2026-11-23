@@ -119,7 +119,7 @@ export const ROLES: RoleSeed[] = [
       'boq:view', 'boq:create', 'boq:update', 'omops:view', 'omops:create', 'omops:update',
       'cmms:view', 'cmms:create', 'cmms:update', 'quality:view',
       'quality:create', 'she:view', 'she:create', 'dms:view',
-      'workflow:view', 'workflow:create',
+      'workflow:view', 'workflow:create', 'engineering:view',
     ],
   },
   {

@@ -349,14 +349,19 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         listColumn: true,
         sortOrder: 30,
       }),
+      // BOQ qty, rate and amount are three ways to state a line's money, and a
+      // line needs only one of them (Objection 4: KEC's sheet carries Amount
+      // alone). Requiring qty and rate made an amount-only sheet impossible to
+      // import — every row was rejected before the derived rate could fill the
+      // gap. The screen's rule (frontend/src/lib/boq-price.ts) treats a line
+      // with an amount and no qty as a lump sum of one unit, and a line with
+      // qty + amount as per-unit at amount ÷ qty, so no line is left unpriced.
       f('quantity', 'BOQ qty', 'number', {
-        required: true,
         align: 'right',
         listColumn: true,
         sortOrder: 40,
       }),
       f('rate', 'Rate (₹)', 'currency', {
-        required: true,
         align: 'right',
         listColumn: true,
         sortOrder: 50,
@@ -1184,13 +1189,13 @@ f('serviceLine', 'Service line', 'select', {
       f('activity', 'Activity', 'text', { required: true, listColumn: true, sortOrder: 20 }),
       // Client log: the DSR is also part of the activity/task plan. The
       // site engineer selects the main task from the plan, not types it:
-      // the dropdown lists this project's WBS (project-scoped live
-      // options), so the day's report maps to a plan row.
+      // the dropdown lists WBS codes across projects so the day's report
+      // always has a task to map to, even when the current project has no
+      // WBS rows yet.
       f('planTask', 'Main task / phase (WBS code)', 'select', {
         listColumn: true,
         sortOrder: 25,
         optionsFrom: 'wbs_register',
-        optionsFromScope: 'project',
       }),
       // Client log (item 1): the second dropdown lists the sub tasks of the
       // main task just chosen — "1 containing phase (main WBS) and another
@@ -1200,7 +1205,6 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: true,
         sortOrder: 26,
         optionsFrom: 'wbs_register',
-        optionsFromScope: 'project',
         // Narrow the WBS list to the rows whose parent is the main task the
         // engineer just picked. planTask holds the main task's description
         // title, so the filter identifies it through the same title and
