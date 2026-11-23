@@ -28,6 +28,16 @@ export interface ProcurementMis {
   boqBudget: number;
   poPlaced: number;
   savingVsBoq: number;
+  /**
+   * Site indents (boq_indents) raised against the approved BOQ: how many,
+   * how many are still awaiting an approval decision, and their estimated
+   * value in ₹L. A raised indent is a demand on the BOQ budget the PO
+   * pipeline has not yet converted, so the department view carries it as its
+   * own vital instead of folding it into the PO-derived figures.
+   */
+  indentRaised: number;
+  indentAwaiting: number;
+  indentEstValueL: number;
 }
 
 const OPEN_PR_STAGES = [
@@ -52,7 +62,7 @@ export async function computeProcurementMis(params: {
     filter.projectId = params.projectIds.length > 0 ? { $in: params.projectIds } : { $in: ['__none__'] };
   }
 
-  const [prs, rfqs, pos, boqs, pendingPoChains] = await Promise.all([
+  const [prs, rfqs, pos, boqs, indents, pendingPoChains] = await Promise.all([
     DataRecord.find({ ...filter, typeKey: 'purchase_requirements' }).select('data.stage').exec(),
     DataRecord.find({ ...filter, typeKey: 'rfq_registers' }).select('data.status').exec(),
     DataRecord.find({ ...filter, typeKey: 'purchase_orders' })
@@ -60,6 +70,9 @@ export async function computeProcurementMis(params: {
       .exec(),
     DataRecord.find({ ...filter, typeKey: 'boq_register', 'data.status': { $nin: ['Rejected', 'Cancelled'] } })
       .select('data.amount data.status')
+      .exec(),
+    DataRecord.find({ ...filter, typeKey: 'boq_indents' })
+      .select('data.status data.estValue')
       .exec(),
     ApprovalInstance.find({
       status: 'pending',
@@ -137,6 +150,23 @@ export async function computeProcurementMis(params: {
   }
   const savingVsBoq = Math.round(boqBudget - poPlaced);
 
+  // Site indents raised against the BOQ: the demand the PO pipeline has not
+  // yet converted. Rejected indents were withdrawn, so they count nowhere.
+  // The row's estValue is stored in whole rupees (the dialog rounds the
+  // live-computed estimate to ₹), so the roll-up sums rupees and the
+  // screen-facing figure is converted to ₹L.
+  let indentRaised = 0;
+  let indentAwaiting = 0;
+  let indentEstValueRs = 0;
+  for (const row of indents) {
+    const status = String(row.data?.status ?? '');
+    if (status === 'Rejected') continue;
+    indentRaised += 1;
+    if (['Draft', 'Submitted'].includes(status)) indentAwaiting += 1;
+    indentEstValueRs += Number(row.data?.estValue ?? 0);
+  }
+  const indentEstValueL = Math.round(indentEstValueRs / 100_000);
+
   return {
     scopeLabel: params.scopeLabel,
     openPrsByStage,
@@ -148,5 +178,8 @@ export async function computeProcurementMis(params: {
     boqBudget: Math.round(boqBudget),
     poPlaced: Math.round(poPlaced),
     savingVsBoq,
+    indentRaised,
+    indentAwaiting,
+    indentEstValueL: Math.round(indentEstValueL),
   };
 }
