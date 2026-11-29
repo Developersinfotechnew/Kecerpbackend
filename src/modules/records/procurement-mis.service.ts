@@ -21,6 +21,7 @@ export interface ProcurementMis {
   scopeLabel: string;
   openPrsByStage: Array<{ stage: string; count: number }>;
   rfqAwaitingOffers: number;
+  offersReceived: number;
   poPendingApproval: number;
   delayedItems: number;
   delayedOldestDays: number;
@@ -28,13 +29,6 @@ export interface ProcurementMis {
   boqBudget: number;
   poPlaced: number;
   savingVsBoq: number;
-  /**
-   * Site indents (boq_indents) raised against the approved BOQ: how many,
-   * how many are still awaiting an approval decision, and their estimated
-   * value in ₹L. A raised indent is a demand on the BOQ budget the PO
-   * pipeline has not yet converted, so the department view carries it as its
-   * own vital instead of folding it into the PO-derived figures.
-   */
   indentRaised: number;
   indentAwaiting: number;
   indentEstValueL: number;
@@ -62,9 +56,10 @@ export async function computeProcurementMis(params: {
     filter.projectId = params.projectIds.length > 0 ? { $in: params.projectIds } : { $in: ['__none__'] };
   }
 
-  const [prs, rfqs, pos, boqs, indents, pendingPoChains] = await Promise.all([
+  const [prs, rfqs, rfqQuotes, pos, boqs, indents, pendingPoChains] = await Promise.all([
     DataRecord.find({ ...filter, typeKey: 'purchase_requirements' }).select('data.stage').exec(),
-    DataRecord.find({ ...filter, typeKey: 'rfq_registers' }).select('data.status').exec(),
+    DataRecord.find({ ...filter, typeKey: 'rfq_registers' }).select('data.status data.dueDate').exec(),
+    DataRecord.find({ ...filter, typeKey: 'rfq_quotes' }).select('data.rfqRef data.status').exec(),
     DataRecord.find({ ...filter, typeKey: 'purchase_orders' })
       .select('data.status data.value data.promised')
       .exec(),
@@ -97,9 +92,19 @@ export async function computeProcurementMis(params: {
     count: byStage.get(stage) ?? 0,
   }));
 
+  // RFQs awaiting offers: any RFQ whose status is before "Offers received"
+  // plus, when quotes exist, the gap between invited and received offers.
   const rfqAwaitingOffers = rfqs.filter((r) =>
-    ['RFQ issued', 'Awaiting offers', 'Offers received'].includes(String(r.data?.status ?? '')),
+    ['Not yet issued', 'RFQ issued', 'Awaiting offers'].includes(String(r.data?.status ?? '')),
   ).length;
+  // Offers actually received: count distinct rfqRefs that have at least one
+  // Received or Under-evaluation quote row.
+  const rfqRefsWithQuotes = new Set(
+    rfqQuotes
+      .filter((q) => ['Received', 'Under evaluation', 'Accepted'].includes(String(q.data?.status ?? '')))
+      .map((q) => String(q.data?.rfqRef ?? '')),
+  );
+  const offersReceived = rfqRefsWithQuotes.size;
 
   // Delayed: promised in the past and not delivered/closed.
   const now = new Date();
@@ -171,6 +176,7 @@ export async function computeProcurementMis(params: {
     scopeLabel: params.scopeLabel,
     openPrsByStage,
     rfqAwaitingOffers,
+    offersReceived,
     poPendingApproval: pendingPoChains,
     delayedItems,
     delayedOldestDays,

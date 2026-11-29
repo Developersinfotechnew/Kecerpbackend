@@ -524,6 +524,18 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 201,
   },
   {
+    // RFQ module: create RFQ, enter vendor quotations, compare and award.
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/epc/rfq',
+    label: 'RFQ',
+    icon: 'send',
+    description: 'Create RFQs, enter vendor quotations, compare and award.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 202,
+  },
+  {
     suite: 'epc',
     group: 'Commercial',
     path: '/epc/procure',

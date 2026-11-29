@@ -662,6 +662,38 @@ f('serviceLine', 'Service line', 'select', {
       f('remarks', 'Remarks', 'text', { listColumn: false, sortOrder: 80 }),
     ],
   },
+  {
+    // RFQ quotes: one row per vendor response to an RFQ. The comparison view
+    // groups these by the RFQ's BOQ ref so the lowest quote and lowest total
+    // are visible on one screen, and the RFQ register's offersReceived count
+    // can be derived from this table at read time.
+    key: 'rfq_quotes',
+    label: 'RFQ quotes',
+    description: 'Vendor quotations received against an RFQ, with rate, quantity, delivery and payment terms — the comparison table.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'send',
+    refPrefix: 'RQ',
+    titleField: 'vendor',
+    fields: [
+      f('rfqRef', 'RFQ reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('boqRef', 'BOQ reference', 'text', { required: true, listColumn: true, sortOrder: 12 }),
+      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('quoteDate', 'Quote date', 'date', { listColumn: true, sortOrder: 30 }),
+      f('validThrough', 'Valid through', 'date', { listColumn: false, sortOrder: 40 }),
+      f('unitRate', 'Unit rate (₹)', 'currency', { align: 'right', required: true, listColumn: true, sortOrder: 50 }),
+      f('quantity', 'Qty offered', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 60 }),
+      f('totalAmount', 'Total amount (₹)', 'currency', { align: 'right', listColumn: true, sortOrder: 70 }),
+      f('deliveryDays', 'Delivery (days)', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 80 }),
+      f('paymentTerms', 'Payment terms', 'text', { listColumn: false, sortOrder: 90 }),
+      f('remarks', 'Remarks', 'text', { listColumn: false, sortOrder: 100 }),
+      f('status', 'Status', 'status', {
+        options: ['Received', 'Under evaluation', 'Accepted', 'Rejected'],
+        required: true, defaultValue: 'Received', align: 'right', listColumn: true, sortOrder: 110,
+      }),
+      f('rank', 'Rank', 'number', { align: 'right', listColumn: true, sortOrder: 120 }),
+    ],
+  },
 
   {
     key: 'technical_evaluations',
