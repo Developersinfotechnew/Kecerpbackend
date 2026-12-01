@@ -90,6 +90,15 @@ export interface IRecordField {
   optionsFromFilter?: { fromField: string; matchField: string; sourceKey?: string };
 
   /**
+   * Static row filter for optionsFrom: keep only the source rows whose
+   * declared data keys equal the given values (compared as strings; an
+   * empty-string value matches a missing/blank field). The DSR main-task
+   * picker lists only the plan's top-level rows (parentCode blank) — the
+   * phases — so the sub-task picker then shows what's under the one picked.
+   */
+  optionsFromWhere?: Record<string, string>;
+
+  /**
    * The options a status/select field shows on the ADD form when the client
    * wants a single path in (the DSR add form shows only "Submit for
    * approval"). The edit form and the register's chip keep the full
@@ -179,6 +188,7 @@ const fieldSchema = new Schema<IRecordField>(
     optionsFromScope: { type: String, default: undefined },
     optionsFromDetail: { type: Object, default: undefined },
     optionsFromFilter: { type: Object, default: undefined },
+    optionsFromWhere: { type: Object, default: undefined },
     createOptions: { type: [String], default: undefined },
 
     refType: { type: String, enum: [...REF_TARGETS, ''], default: '' },

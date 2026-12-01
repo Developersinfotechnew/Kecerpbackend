@@ -19,6 +19,7 @@ import {
   recordDocumentDecision,
   markMilestoneClaimed,
   certifyMilestonePayment,
+  raisePurchaseRequirementForMilestone,
 } from './document-flow.service.js';
 import { createProjectFromOnboarding, parseServiceSelection } from '../records/onboarding.service.js';
 import { applyServiceLines } from '../project/project.service.js';
@@ -176,6 +177,32 @@ export async function start(input: StartInput): Promise<{
         name: creator?.name ?? '',
       },
     });
+  }
+
+  // When the milestone release chain opens, whoever now owns the parked step
+  // is told. A row raised by the process engineer parks on the PM step, so
+  // this is the PM's "approve this milestone" notification; a row raised by
+  // the PM auto-advances past their own step and nothing is parked.
+  if (workflow.key === 'milestone_release' && instance.status === 'pending') {
+    const openStep = steps.find((st) => st.order === instance.currentStep);
+    if (openStep) {
+      const owners = await User.find({ roleName: openStep.role, deletedAt: null })
+        .select('id name email')
+        .exec();
+      for (const owner of owners) {
+        await notify({
+          recipientId: String(owner.id),
+          recipientEmail: owner.email,
+          actorId: String(input.requestedBy),
+          actorEmail: input.requestedByEmail,
+          actorName: creator?.name ?? '',
+          action: 'forwarded',
+          entity: instance.entity,
+          entityId: instance.entityId,
+          remark: `Schedule milestone ${input.entityId} is waiting with you at step ${openStep.order} (${openStep.name}).`,
+        });
+      }
+    }
   }
 
   // CR-08: if the chain has parked on a client step, open the log row now.
@@ -583,6 +610,33 @@ export async function act(input: ActInput): Promise<{
   // CR-06: when the client certifies a schedule milestone, the milestone
   // row flips to "Client certified" (or "Returned by client" on a return)
   // and its linked payment milestone moves to "Due".
+  // On the PM approving the milestone release, the milestone documents are
+  // handed to procurement: a purchase requirement row is raised so the
+  // procurement team can make the PO from it. Best-effort like the other
+  // document hooks — a failure never fails the approval decision.
+  if (
+    workflow.key === 'milestone_release' &&
+    mapped === 'approved' &&
+    isLastRef(instance, steps)
+  ) {
+    try {
+      await raisePurchaseRequirementForMilestone({
+        entityId: instance.entityId,
+        projectId: (instance.projectId ?? null) as unknown as import('mongoose').Types.ObjectId | null,
+        actor: {
+          id: String(input.actorId),
+          email: input.actorEmail,
+          name: input.actorName ?? '',
+        },
+      });
+    } catch (err) {
+      logger.warn(
+        { instance: String(instance._id), err: String(err) },
+        'milestone release procurement handoff failed',
+      );
+    }
+  }
+
   if (
     workflow.key === 'milestone_certification' &&
     CLIENT_ROLES.has(step.role) &&
@@ -1314,19 +1368,19 @@ export async function recordApprovalStatesFor(
 > {
   if (refs.length === 0) return {};
 
-  const instances = await ApprovalInstance.find({
-    entity,
-    entityId: { $in: refs },
-    deletedAt: null,
-  })
-    .limit(500)
-    .exec();
-
   // The newest instance per ref is the live one; older ones were resubmits.
-  const latest = new Map<string, (typeof instances)[number]>();
+  // One aggregation, no row cap: a capped natural-order find drops the NEWEST
+  // instances once an entity's history outgrows the cap, so affected register
+  // rows read as "no chain" and a re-send died on 409 ALREADY_STARTED.
+  const grouped = await ApprovalInstance.aggregate([
+    { $match: { entity, entityId: { $in: refs }, deletedAt: null } },
+    { $sort: { entityId: 1, updatedAt: -1 } },
+    { $group: { _id: '$entityId', inst: { $first: '$$ROOT' } } },
+  ]);
+  const instances: IApprovalInstance[] = grouped.map((g) => (g.inst as unknown as IApprovalInstance));
+  const latest = new Map<string, IApprovalInstance>();
   for (const inst of instances) {
-    const cur = latest.get(inst.entityId);
-    if (!cur || inst.updatedAt > cur.updatedAt) latest.set(inst.entityId, inst);
+    latest.set(inst.entityId, inst);
   }
 
   const keys = [...new Set([...latest.values()].map((i) => i.workflowKey))];
@@ -1440,9 +1494,18 @@ export async function queueFor(
     workflowKey: { $in: workflowKeys },
   };
 
+  // The fetch cap outruns the role filter: pending instances of EVERY
+  // workflow are pulled here and narrowed per role in JS below, so a small
+  // cap silently drops the NEWEST items — auto-opened chains (milestones,
+  // DSRs) park on an approver role for days, and once the total pending
+  // passes the cap, fresh items never reach any inbox while the oldest
+  // survivors keep showing. 1000 covers the multi-project scale; if pending
+  // instances ever outrun it, the same symptom returns and this cap goes
+  // up again (or the filter moves into Mongo, which it cannot yet — the
+  // owning role is derived from the live workflow definition, not stored).
   const instances = await ApprovalInstance.find(filter)
     .sort({ createdAt: 1 })
-    .limit(200)
+    .limit(1000)
     .exec();
 
   // Fetch every workflow definition once, then narrow to instances whose

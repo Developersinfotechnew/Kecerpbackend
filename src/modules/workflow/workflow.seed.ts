@@ -395,6 +395,21 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     ],
   },
 
+  // ── Schedule milestone release (site/process engineer -> PM -> procurement) ─
+  // The engineer raises the milestone row; the PM approves it (the approval
+  // lands in the PM's notification queue). A cleared chain hands the
+  // documents to procurement, which raises the purchase requirement.
+  {
+    key: 'milestone_release',
+    label: 'Schedule milestone release',
+    description: 'Milestone raised by the site / process engineer, approved by the PM; on approval the row is released to procurement for purchase requirement.',
+    entity: 'schedule_milestones',
+    steps: [
+      { order: 1, name: 'Process engineer raise', role: 'projectengineer', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'Project manager approval', role: 'projectmanager', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
   // ── Milestone completion & certification (CR-06) ───────────────────────
   // PM marks complete with evidence, the PMC director confirms, the client
   // certifies (approve / return). On certification the linked payment

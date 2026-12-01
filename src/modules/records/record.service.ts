@@ -197,8 +197,15 @@ function coerce(field: IRecordField, raw: unknown): Coerced {
 
     case 'textarea': {
       const s = String(raw);
-      if (field.maxLen !== undefined && s.length > field.maxLen) {
-        return { value: null, error: `${field.label} exceeds ${field.maxLen} characters` };
+      // A field that declares its own cap (e.g. the planner's JSON tree sets
+      // a large maxLen) is stored whole up to that cap. Only the uncapped
+      // free-text notes keep the 20k guard, which is what silently truncated
+      // a large plan JSON into a broken, un-loadable string before.
+      if (field.maxLen !== undefined) {
+        if (s.length > field.maxLen) {
+          return { value: null, error: `${field.label} exceeds ${field.maxLen} characters` };
+        }
+        return { value: s };
       }
       return { value: s.slice(0, 20_000) };
     }

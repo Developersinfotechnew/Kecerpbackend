@@ -98,7 +98,19 @@ export const ROLES: RoleSeed[] = [
     projectScopeAll: false,
     approvalLimit: 5_000_000,
     permissions: [
-      'crm:view', 'project:view', 'project:update', 'project:approve',
+      // project:create covers the planner's first save: a project with no
+      // saved plan yet needs a new project_planner row, which is a record
+      // create on the 'project' module. Without it the PM's first Excel
+      // upload can never persist (403 on the create, updates to existing
+      // rows were the only thing allowed).
+      // engineering:* — the planner save also mirrors the full task tree
+      // into the WBS register (the DSR main-task / sub-task dropdowns read
+      // that register, project-scoped) and deactivates mirror rows whose
+      // task left the plan. Without these the mirror's writes 403 and the
+      // WBS — and hence the DSR task lists — stay hand-seeded instead of
+      // following the plan.
+      'engineering:view', 'engineering:create', 'engineering:update', 'engineering:delete',
+      'crm:view', 'project:view', 'project:create', 'project:update', 'project:approve',
       'procurement:view', 'procurement:create', 'procurement:update',
       'procurement:approve', 'compliance:view', 'compliance:update',
       'boq:view', 'boq:create', 'boq:update', 'dms:view', 'dms:create',

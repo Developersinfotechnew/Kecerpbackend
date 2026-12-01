@@ -3,6 +3,7 @@ import { Types } from 'mongoose';
 import { logger } from '../../core/logger/index.js';
 import { DataRecord } from '../records/record.model.js';
 import { getTypeOrFail, createRecord, updateRecord, type Actor } from '../records/record.service.js';
+import { notify } from '../notifications/notification.service.js';
 
 /**
  * CR-05: the document-control side of the drawing/document flow.
@@ -287,3 +288,89 @@ export async function certifyMilestonePayment(params: {
 
 export { MILESTONE_CERT_FLOW };
 export { asActor, DRAWING_FLOWS };
+
+/**
+ * On the milestone release chain's final approval, hand the approved milestone
+ * documents to procurement: raise a purchase requirement row so the team can
+ * make the PO from it, and notify the procurement users.
+ *
+ * Best-effort like every other document hook — a handoff failure is logged
+ * and must never fail the PM's approval decision. Idempotent: an already-
+ * handed-off milestone (a PR that points back at it) is not raised twice.
+ */
+export async function raisePurchaseRequirementForMilestone(params: {
+  entityId: string;
+  projectId: Types.ObjectId | null;
+  actor: Actor;
+}): Promise<void> {
+  try {
+    const source = await DataRecord.findOne({
+      typeKey: 'schedule_milestones',
+      ref: params.entityId,
+      deletedAt: null,
+    })
+      .select('data projectId')
+      .exec();
+    if (!source) return;
+
+    const name = String((source.data as Record<string, unknown>).milestone ?? params.entityId);
+    const planned = String((source.data as Record<string, unknown>).plannedDate ?? '');
+
+    // Idempotency guard: if a purchase requirement already points back at this
+    // milestone ref, a second approval must not raise a duplicate row.
+    const prType = await getTypeOrFail('purchase_requirements');
+    const existing = await DataRecord.findOne({
+      typeKey: 'purchase_requirements',
+      deletedAt: null,
+      'data.boqRef': params.entityId,
+    })
+      .select('ref')
+      .exec();
+    if (existing) return;
+
+    const pr = await createRecord(
+      prType,
+      {
+        projectId: source.projectId ?? null,
+        data: {
+          item: `Milestone release: ${name}`,
+          discipline: 'Process',
+          priority: 'High',
+          boqRef: params.entityId,
+          requiredBy: planned || undefined,
+          raisedBy: params.actor.name || params.actor.email,
+          stage: 'Site requirement',
+          budgetCheck: 'Pending',
+        },
+      },
+      params.actor,
+    );
+
+    const { User } = await import('../admin/user.model.js');
+    const owners = await User.find({ roleName: 'procurement', deletedAt: null })
+      .select('id name email')
+      .exec();
+    for (const owner of owners) {
+      await notify({
+        recipientId: String(owner.id),
+        recipientEmail: owner.email,
+        actorId: params.actor.id,
+        actorEmail: params.actor.email,
+        actorName: params.actor.name,
+        action: 'forwarded',
+        entity: 'purchase_requirements',
+        entityId: pr.ref,
+        remark: `Milestone ${params.entityId} approved — raise the PO from ${pr.ref}.`,
+      });
+    }
+    logger.info(
+      { milestone: params.entityId, pr: pr.ref },
+      'milestone release handed to procurement',
+    );
+  } catch (err) {
+    logger.warn(
+      { milestone: params.entityId, err: String(err) },
+      'milestone release procurement handoff failed',
+    );
+  }
+}

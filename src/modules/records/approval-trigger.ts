@@ -107,11 +107,15 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     amountField: 'value',
     toRupees: 0,
   },
-  // CR-06: milestone completion & certification. PM claims, director confirms,
-  // client certifies. Neither register carries a rupee value, so the chain
-  // is role-driven at amount 0.
+  // Milestone rows open their release chain on create: the raising engineer's
+  // own step auto-advances (see skipCreatorOwnedStep) so the chain parks on
+  // the PM approval step and lands in the PM's notification. A cleared chain
+  // hands the row to procurement (raisePurchaseRequirementForMilestone).
+  // The certification flow (PM claims completion, director confirms, client
+  // certifies) is a separate chain on the payment side, opened by the
+  // module, not on create.
   schedule_milestones: {
-    workflowKey: 'milestone_certification',
+    workflowKey: 'milestone_release',
     amountField: 'value',
     toRupees: 0,
   },

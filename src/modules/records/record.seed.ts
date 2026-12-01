@@ -55,6 +55,7 @@ function f(
     ...(rest.optionsFromScope !== undefined ? { optionsFromScope: rest.optionsFromScope } : {}),
     ...(rest.optionsFromDetail !== undefined ? { optionsFromDetail: rest.optionsFromDetail } : {}),
     ...(rest.optionsFromFilter !== undefined ? { optionsFromFilter: rest.optionsFromFilter } : {}),
+    ...(rest.optionsFromWhere !== undefined ? { optionsFromWhere: rest.optionsFromWhere } : {}),
     ...(rest.createOptions !== undefined ? { createOptions: rest.createOptions } : {}),
   };
 }
@@ -565,6 +566,13 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         listColumn: true,
         sortOrder: 80,
       }),
+      // The raising engineer attaches the requirement's support document
+      // (BOQ extract, drawing, vendor quote) the same way an NCR carries
+      // its photo: one file, doc/pdf/img, optional.
+      f('supportDoc', 'Support document (PDF/image)', 'file', {
+        listColumn: false,
+        sortOrder: 90,
+      }),
     ],
   },
   {
@@ -764,6 +772,12 @@ f('serviceLine', 'Service line', 'select', {
       f('status', 'Status', 'status', {
         options: ['Draft', 'Under approval', 'Returned', 'Approved', 'Released', 'Locked', 'Closed', 'Rejected'],
         required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+      // The raised PO carries its support document (TBA/CC extract, vendor
+      // quote, drawing) — doc/pdf/img, one file, optional on the form.
+      f('supportDoc', 'Support document (PDF/image)', 'file', {
+        listColumn: false,
+        sortOrder: 90,
       }),
     ],
   },
@@ -1228,6 +1242,13 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: true,
         sortOrder: 25,
         optionsFrom: 'wbs_register',
+        // Pull the main task from the record's own project, not the global
+        // WBS register: the day's report maps to this project's plan.
+        optionsFromScope: 'project',
+        // MS-Project main level: only the plan's top-level rows (the phases,
+        // whose parentCode is blank) are main tasks. The sub-task picker
+        // below then shows the tasks under the picked phase.
+        optionsFromWhere: { parentCode: '' },
       }),
       // Client log (item 1): the second dropdown lists the sub tasks of the
       // main task just chosen — "1 containing phase (main WBS) and another
@@ -1237,6 +1258,9 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: true,
         sortOrder: 26,
         optionsFrom: 'wbs_register',
+        // Same source as the main task, scoped to the record's project so the
+        // child list is this project's plan, not another project's WBS.
+        optionsFromScope: 'project',
         // Narrow the WBS list to the rows whose parent is the main task the
         // engineer just picked. planTask holds the main task's description
         // title, so the filter identifies it through the same title and
@@ -1961,6 +1985,11 @@ f('serviceLine', 'Service line', 'select', {
         options: ['Baseline', 'In progress', 'Completed', 'Frozen'],
         required: true, defaultValue: 'Baseline', align: 'right', listColumn: true, sortOrder: 190,
       }),
+      // Planner mirror marker: a row auto-written by the project planner's
+      // save carries source='planner'. Only such rows are deactivated when a
+      // task disappears from the plan; hand-made rows have no marker and
+      // are never touched. Hidden — it is bookkeeping, not a register column.
+      f('source', 'Source', 'text', { listColumn: false, sortOrder: 195 }),
     ],
   },
   {
@@ -3876,7 +3905,11 @@ f('serviceLine', 'Service line', 'select', {
       f('startDate', 'Project start', 'date', { required: true, listColumn: true, sortOrder: 30 }),
       // The flat task tree (ids, parent, name, dur, pct, preds, open). Hidden
       // from the register table — the planner screen owns it.
-      f('plan', 'Plan (JSON)', 'textarea', { listColumn: false, sortOrder: 40 }),
+      // A detail-level plan (352 tasks) serialises to ~60k chars, far past
+      // the old 20k textarea cap that truncated it into broken JSON. The
+      // declared maxLen stores it whole; 500k covers a 10x bigger schedule
+      // with room to spare (the Mongo document cap is 16MB).
+      f('plan', 'Plan (JSON)', 'textarea', { listColumn: false, sortOrder: 40, maxLen: 500_000 }),
     ],
   },
 ];
