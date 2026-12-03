@@ -81,9 +81,24 @@ export async function computeWipFinance(params: {
   if (params.projectIds !== null) {
     inScope._id = params.projectIds.length > 0 ? { $in: params.projectIds } : { $in: ['__none__'] };
   }
+  // Master rows only — stage sub-projects would each get a button of their
+  // own and double-count their parent's discipline spend, the same reason
+  // the MIS roll-up filters on kind here.
+  inScope.$or = [{ kind: 'master' }, { kind: { $exists: false } }];
   const projects: IProject[] = await Project.find(inScope).select('name code budget').exec();
 
   const pids = projects.map((p) => String(p._id));
+  // Register rows filed under a stage sub-project (KV-101-EPC) must fold
+  // into the master's button — otherwise this masters-only filter drops
+  // that spend from the report. Map each stage id to its master id.
+  const stages = await Project.find({ parentProjectId: { $in: pids }, deletedAt: null })
+    .select('_id parentProjectId')
+    .exec();
+  const stageOwner = new Map<string, string>();
+  for (const s of stages) {
+    if (s.parentProjectId) stageOwner.set(String(s._id), String(s.parentProjectId));
+  }
+  const ownerOf = (pid: unknown): string => stageOwner.get(String(pid)) ?? String(pid);
   const recordsFilter: Record<string, unknown> = {
     deletedAt: null,
     ...(pids.length > 0 ? { projectId: { $in: pids } } : {}),
@@ -132,7 +147,7 @@ export async function computeWipFinance(params: {
   for (const r of prs) {
     const stage = String(r.data?.stage ?? '');
     if (!PR_DEMAND_STAGES.includes(stage)) continue;
-    const k = `${r.projectId}::${discOf(r)}`;
+    const k = `${ownerOf(r.projectId)}::${discOf(r)}`;
     poByDisc.set(k, (poByDisc.get(k) ?? 0) + num(r.data?.value));
   }
   for (const r of raisePos) {
@@ -141,26 +156,26 @@ export async function computeWipFinance(params: {
     // approvals" is the register's own in-flight word for a raised PO.
     const status = String(r.data?.status ?? '');
     if (!['Waiting for approvals', 'Under approval', 'Approved', 'Released', 'Locked', 'Closed'].includes(status)) continue;
-    const k = `${r.projectId}::${discOf(r)}`;
+    const k = `${ownerOf(r.projectId)}::${discOf(r)}`;
     poByDisc.set(k, (poByDisc.get(k) ?? 0) + num(r.data?.value));
   }
   for (const r of legacyPos) {
     // purchase_orders: any PO once in the works (Draft not made yet).
     const status = String(r.data?.status ?? '');
     if (!['In production', 'Part received', 'On track', 'Delayed', 'Delivered', 'Closed'].includes(status)) continue;
-    const k = `${r.projectId}::${discOf(r)}`;
+    const k = `${ownerOf(r.projectId)}::${discOf(r)}`;
     poByDisc.set(k, (poByDisc.get(k) ?? 0) + num(r.data?.value));
   }
   const actByDisc = new Map<string, number>();
   for (const r of advances) {
     if (String(r.data?.status ?? '') !== 'Approved') continue;
-    const k = `${r.projectId}::${discOf(r)}`;
+    const k = `${ownerOf(r.projectId)}::${discOf(r)}`;
     actByDisc.set(k, (actByDisc.get(k) ?? 0) + num(r.data?.amount));
   }
   for (const r of grns) {
     const status = String(r.data?.status ?? '');
     if (!['Accepted', 'Part accepted'].includes(status)) continue;
-    const k = `${r.projectId}::${discOf(r)}`;
+    const k = `${ownerOf(r.projectId)}::${discOf(r)}`;
     actByDisc.set(k, (actByDisc.get(k) ?? 0) + num(r.data?.amount));
   }
   // The remaining order plan: lines still planned (a planned line that got a
@@ -168,7 +183,7 @@ export async function computeWipFinance(params: {
   const planByDisc = new Map<string, number>();
   for (const r of plans) {
     if (String(r.data?.status ?? '') !== 'Planned') continue;
-    const k = `${r.projectId}::${discOf(r)}`;
+    const k = `${ownerOf(r.projectId)}::${discOf(r)}`;
     planByDisc.set(k, (planByDisc.get(k) ?? 0) + num(r.data?.value));
   }
 
