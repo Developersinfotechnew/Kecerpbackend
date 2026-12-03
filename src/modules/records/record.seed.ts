@@ -764,13 +764,21 @@ f('serviceLine', 'Service line', 'select', {
       f('quantity', 'PO quantity', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 46 }),
       f('receivedQty', 'Received qty (from GRNs)', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 47 }),
       f('value', 'PO value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 50 }),
+      // WIP Finance report (client): the commitment column is read per
+      // discipline, so the PO carries it.
+      f('discipline', 'Discipline', 'select', {
+        options: ['Process', 'Civil', 'Mechanical', 'Electrical', 'Instrumentation', 'Commissioning'],
+        defaultValue: 'Process',
+        listColumn: false,
+        sortOrder: 49,
+      }),
       f('budgetChecked', 'Budget check', 'select', {
         options: ['Within budget', 'Over budget — escalated', 'Not applicable'],
         required: true, defaultValue: 'Within budget', listColumn: true, sortOrder: 60,
       }),
       f('promised', 'Promised delivery', 'date', { listColumn: true, sortOrder: 70 }),
       f('status', 'Status', 'status', {
-        options: ['Draft', 'Under approval', 'Returned', 'Approved', 'Released', 'Locked', 'Closed', 'Rejected'],
+        options: ['Draft', 'Waiting for approvals', 'Under approval', 'Returned', 'Approved', 'Released', 'Locked', 'Closed', 'Rejected'],
         required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 80,
       }),
       // The raised PO carries its support document (TBA/CC extract, vendor
@@ -3008,6 +3016,240 @@ f('serviceLine', 'Service line', 'select', {
         options: ['Active', 'Inactive'],
         required: true, defaultValue: 'Active', align: 'right', listColumn: true, sortOrder: 60,
       }),
+    ],
+  },
+
+  // ── CR-31: Client KYC trio (KEC client meeting, 20-11-2026) ──────────
+  // Three PMC-suite registers: the onboarding profile, the organizational
+  // KYC document set, and the bank detail evidence. All three are
+  // project-agnostic client records (no projectId): a KYC file belongs to
+  // the client, not a project, so rows sit at company scope and list for
+  // every user through the projectId-null clause.
+  //
+  // The person lists (proprietor/partner/director) are table fields: one
+  // row per person, with their contact numbers, email IDs and the PAN,
+  // address-proof and photo documents. For a Sole Proprietor the operator
+  // keeps the table to one row by convention — the engine does not
+  // special-case it, matching the client's "only one option" rule.
+  //
+  // Document status words follow the client's own dropdowns from the
+  // meeting: Attached / Not attached, plus the bank section's
+  // Not required and the financials' Not submitted / Submitted. The
+  // "shows NA automatically when the entity category differs" rule
+  // (partnership deed, LLP agreement, incorporation, AOA, MOA) is an
+  // operator choice: those documents are left blank and their status
+  // stays Not attached, so nothing needs NA word plumbing.
+  {
+    key: 'client_onboarding',
+    label: 'Client onboarding & KYC profile',
+    description:
+      'CR-31 (client meeting 20-11-2026): the KYC file header. Unique numerical file code, year of acquiring the client, the auto-concatenated KEC/FileCode/Year file number, the client and organization names, the entity category, onboarding and introduction details, and the proprietor/partner/director list with their personal contacts, PAN and address proofs.',
+    permissionModule: 'clientkyc',
+    suite: 'pmc',
+    icon: 'user',
+    refPrefix: 'CKY',
+    titleField: 'clientName',
+    fields: [
+      f('fileCode', 'File code (numerical)', 'text', {
+        required: true, listColumn: true, sortOrder: 10,
+      }),
+      f('year', 'Year of acquiring the client', 'text', {
+        required: true, defaultValue: '2025-26', listColumn: true, sortOrder: 20,
+      }),
+      // The file number is a read view of FileCode + Year. It is not a
+      // stored field (it would drift when the code is edited); the form and
+      // the screens render it as "KEC/FileCode/Year" from its two parts.
+      f('clientName', 'Client name', 'text', {
+        required: true, listColumn: true, sortOrder: 30,
+      }),
+      f('orgName', 'Organization name', 'text', {
+        required: true, listColumn: true, sortOrder: 40,
+      }),
+      f('entityCategory', 'Entity category / type of entity', 'select', {
+        options: ['Sole Proprietor', 'Company', 'Partnership', 'LLP', 'Other'],
+        required: true, listColumn: true, sortOrder: 50,
+      }),
+      f('onboardingDate', 'Onboarding date', 'date', { listColumn: true, sortOrder: 60 }),
+      f('introducedBy', 'Introduced by (KEC employee)', 'text', {
+        required: true, listColumn: true, sortOrder: 70,
+      }),
+      f('managingTeam', 'Project managing team (KEC employees)', 'text', {
+        listColumn: true, sortOrder: 80,
+      }),
+      // One row per proprietor/partner/director. Multiple rows for
+      // companies, partnerships and LLPs; exactly one for a sole
+      // proprietor. Each person carries their own contact numbers, email
+      // IDs, PAN number and address-proof number; the "add multiple
+      // numbers / emails" options are per person, not on the file header.
+      f('persons', 'Proprietor / partners / directors', 'table', {
+        listColumn: false,
+        sortOrder: 90,
+        tableColumns: [
+          'name',
+          'role',
+          'contactNumbers',
+          'emailIds',
+          'panNumber',
+          'addressProofNumber',
+        ],
+      }),
+      // One batch per document kind, each holding multiple uploads and
+      // viewable individually. The table editor's cells are text-only, so a
+      // person's documents live in these multi-file fields, named by person
+      // in the file names.
+      f('panDocs', 'PAN card documents', 'files', { listColumn: false, sortOrder: 95 }),
+      f('addressProofDocs', 'Address proof documents', 'files', { listColumn: false, sortOrder: 96 }),
+      f('photoDocs', 'Passport size photos', 'files', { listColumn: false, sortOrder: 97 }),
+      f('orgMobile', 'Registered organization mobile number', 'text', {
+        listColumn: true, sortOrder: 100,
+      }),
+      f('orgEmail', 'Official email ID', 'text', { listColumn: true, sortOrder: 110 }),
+      // The official email's password: "only people with rights can see it,
+      // otherwise hidden" is a display rule the client applies on top of the
+      // register — the value is stored like any other field.
+      f('orgEmailPassword', 'Official email password', 'text', {
+        listColumn: false, sortOrder: 120,
+      }),
+    ],
+  },
+
+  {
+    key: 'client_org_kyc',
+    label: 'Client organizational KYC',
+    description:
+      'CR-31 (client meeting 20-11-2026): the organization-level document set. GST, firm PAN, TAN, the partnership/LLP/company documents (partnership deed, LLP agreement, certificate of incorporation, articles and memorandum of association). Each document has an Attached / Not attached status, its reference number where the dropdown says attached, the certificate date, and the document uploads.',
+    permissionModule: 'clientkyc',
+    suite: 'pmc',
+    icon: 'file-text',
+    refPrefix: 'COC',
+    titleField: 'orgName',
+    fields: [
+      f('orgName', 'Organization', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('gstStatus', 'GST', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 30,
+      }),
+      f('gstNumber', 'GST number', 'text', { listColumn: true, sortOrder: 40 }),
+      f('gstDate', 'Date on GST certificate', 'date', { listColumn: false, sortOrder: 50 }),
+      f('gstValidity', 'GST validity', 'text', { listColumn: false, sortOrder: 55 }),
+      f('gstDocs', 'GST documents', 'files', { listColumn: false, sortOrder: 60 }),
+
+      f('firmPanStatus', 'Firm PAN card', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 70,
+      }),
+      f('firmPanNumber', 'Firm PAN number', 'text', { listColumn: true, sortOrder: 80 }),
+      f('firmPanDate', 'Date on PAN certificate', 'date', { listColumn: false, sortOrder: 90 }),
+      f('firmPanDocs', 'Firm PAN documents', 'files', { listColumn: false, sortOrder: 100 }),
+
+      f('tanStatus', 'TAN number (if applicable)', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 110,
+      }),
+      f('tanNumber', 'TAN number', 'text', { listColumn: false, sortOrder: 120 }),
+      f('tanDocs', 'TAN documents', 'files', { listColumn: false, sortOrder: 130 }),
+
+      // The entity-specific documents. Left blank (Not attached) when the
+      // entity category does not carry that document — the client's "shows
+      // NA automatically" rule is met by leaving the row blank.
+      f('partnershipDeedStatus', 'Partnership deed', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 140,
+      }),
+      f('partnershipDeedDate', 'Partnership deed date', 'date', { listColumn: false, sortOrder: 150 }),
+      f('partnershipDeedDocs', 'Partnership deed documents', 'files', { listColumn: false, sortOrder: 160 }),
+
+      f('llpAgreementStatus', 'LLP agreement', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 170,
+      }),
+      f('llpAgreementDate', 'LLP agreement date', 'date', { listColumn: false, sortOrder: 180 }),
+      f('llpAgreementDocs', 'LLP agreement documents', 'files', { listColumn: false, sortOrder: 190 }),
+
+      f('incorporationStatus', 'Certificate of incorporation', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 200,
+      }),
+      f('incorporationDate', 'Incorporation date', 'date', { listColumn: false, sortOrder: 210 }),
+      f('cin', 'CIN / LLPIN', 'text', { listColumn: false, sortOrder: 220 }),
+      f('incorporationDocs', 'Incorporation documents', 'files', { listColumn: false, sortOrder: 230 }),
+
+      f('aoaStatus', 'Articles of association', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 240,
+      }),
+      f('aoaDate', 'AOA date', 'date', { listColumn: false, sortOrder: 250 }),
+      f('aoaDocs', 'AOA documents', 'files', { listColumn: false, sortOrder: 260 }),
+
+      f('moaStatus', 'Memorandum of association', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 270,
+      }),
+      f('moaDate', 'MOA date', 'date', { listColumn: false, sortOrder: 280 }),
+      f('moaDocs', 'MOA documents', 'files', { listColumn: false, sortOrder: 290 }),
+    ],
+  },
+
+  {
+    key: 'client_bank_kyc',
+    label: 'Client bank details & proofs',
+    description:
+      'CR-31 (client meeting 20-11-2026): the banking evidence. Cancelled cheques (multiple, each with a remark), the entity bank statement and the individual/director/partner bank statements with their durations, the ITRs of individuals and of the firm, and the financial statements of the entity (Submitted / Not submitted / Not required, with a remark when not required).',
+    permissionModule: 'clientkyc',
+    suite: 'pmc',
+    icon: 'bank',
+    refPrefix: 'CBK',
+    titleField: 'orgName',
+    fields: [
+      f('orgName', 'Organization', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('chequeStatus', 'Cancelled cheque of entity', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 30,
+      }),
+      // One row per cheque: the cheque reference, its remark and the upload.
+      f('cheques', 'Cancelled cheques', 'table', {
+        listColumn: false,
+        sortOrder: 40,
+        tableColumns: ['chequeNo', 'remark'],
+      }),
+      f('chequeDocs', 'Cancelled cheque documents', 'files', { listColumn: false, sortOrder: 45 }),
+
+      f('stmtStatus', 'Bank statement of entity', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 50,
+      }),
+      f('stmtDuration', 'Entity statement duration', 'text', { listColumn: true, sortOrder: 60 }),
+      f('stmtDocs', 'Entity bank statement', 'files', { listColumn: false, sortOrder: 70 }),
+
+      f('indStmtStatus', 'Bank statement of proprietor / director / partner', 'select', {
+        options: ['Attached', 'Not attached', 'Not required'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+      f('indStmtDuration', 'Individual statement duration', 'text', { listColumn: false, sortOrder: 90 }),
+      f('indStmtDocs', 'Individual bank statements', 'files', { listColumn: false, sortOrder: 100 }),
+
+      f('itrIndStatus', 'ITR of individual / directors / partners', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 110,
+      }),
+      f('itrIndDuration', 'Individual ITR period', 'text', { listColumn: false, sortOrder: 120 }),
+      f('itrIndDocs', 'Individual ITRs', 'files', { listColumn: false, sortOrder: 130 }),
+
+      f('itrFirmStatus', 'ITR of firm', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 140,
+      }),
+      f('itrFirmDuration', 'Firm ITR period', 'text', { listColumn: false, sortOrder: 150 }),
+      f('itrFirmDocs', 'Firm ITRs', 'files', { listColumn: false, sortOrder: 160 }),
+
+      f('finStmtStatus', 'Financial statements of entity', 'select', {
+        options: ['Submitted', 'Not submitted', 'Not required'],
+        required: true, defaultValue: 'Not submitted', align: 'right', listColumn: true, sortOrder: 170,
+      }),
+      f('finStmtRemark', 'Financials remark (when not required)', 'textarea', {
+        listColumn: false, sortOrder: 180,
+      }),
+      f('finStmtDocs', 'Financial statements', 'files', { listColumn: false, sortOrder: 190 }),
     ],
   },
 

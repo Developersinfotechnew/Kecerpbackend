@@ -572,6 +572,20 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 206,
   },
   {
+    // Project WIP Finance report (client): per project, per discipline —
+    // budget, commitment (PO made), actual (advance paid + GRN posted) and
+    // assigned. Read-only roll-up, no register of its own.
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/epc/wip-finance',
+    label: 'WIP Finance report',
+    icon: 'coins',
+    description: 'Project WIP Finance: budget, commitment, actual and assigned per discipline.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 207,
+  },
+  {
     suite: 'epc',
     group: 'Commercial',
     path: '/registers/rfq_registers',
@@ -1172,6 +1186,44 @@ export const NAV_SEED: NavSeed[] = [
     requiredPermission: 'compliance:view',
     modules: ['compliance'],
     sortOrder: 1040,
+  },
+
+  // CR-31: the Client KYC trio from the 20-11-2026 client meeting. Three
+  // PMC-suite screens over the client_onboarding, client_org_kyc and
+  // client_bank_kyc registers (record.seed.ts). Each screen is a dashboard
+  // strip over the register plus the register's own add/edit/delete.
+  {
+    suite: 'pmc',
+    group: 'Client KYC',
+    path: '/pmc/onboarding',
+    label: 'Onboarding',
+    icon: 'user',
+    description: 'Client KYC file: code, year, entity category, person list, contacts.',
+    requiredPermission: 'clientkyc:view',
+    modules: ['clientkyc'],
+    sortOrder: 1050,
+  },
+  {
+    suite: 'pmc',
+    group: 'Client KYC',
+    path: '/pmc/org-kyc',
+    label: 'Organizational KYC',
+    icon: 'file-text',
+    description: 'GST, firm PAN, TAN, deed, LLP, incorporation, AOA and MOA document set.',
+    requiredPermission: 'clientkyc:view',
+    modules: ['clientkyc'],
+    sortOrder: 1060,
+  },
+  {
+    suite: 'pmc',
+    group: 'Client KYC',
+    path: '/pmc/bank-details',
+    label: 'Bank details',
+    icon: 'bank',
+    description: 'Cancelled cheques, bank statements, ITRs and financial statement evidence.',
+    requiredPermission: 'clientkyc:view',
+    modules: ['clientkyc'],
+    sortOrder: 1070,
   },
 
   // ---- EPTP ----

@@ -1128,9 +1128,12 @@ export async function resubmit(input: ResubmitInput): Promise<{
     ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(instance.entity)
   ) {
     try {
+      // raise_po keeps its own in-flight word; the original CR-30 three read
+      // "Under approval".
+      const word = instance.entity === 'raise_po' ? 'Waiting for approvals' : 'Under approval';
       await DataRecord.updateOne(
         { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
-        { $set: { 'data.status': 'Under approval' } },
+        { $set: { 'data.status': word } },
       ).exec();
     } catch (err) {
       logger.warn(
@@ -2469,7 +2472,10 @@ async function syncRecordStatus(
     instance.entity === 'vendor_payments' ||
     instance.entity === 'advance_payments' ||
     instance.entity === 'raise_po';
-  const pendingWord = isCr30 ? 'Under approval' : 'Pending approval';
+  // raise_po reads its own in-flight word; the other three CR-30 registers
+  // and the original four keep theirs.
+  const pendingWord =
+    instance.entity === 'raise_po' ? 'Waiting for approvals' : isCr30 ? 'Under approval' : 'Pending approval';
   const statusMap: Record<string, string> = {
     approved: 'Approved',
     rejected: 'Rejected',

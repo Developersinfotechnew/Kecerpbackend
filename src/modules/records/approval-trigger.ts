@@ -289,10 +289,16 @@ export async function startApprovalForRecord(
       result.id &&
       (typeKey === 'po_amendments' ||
         typeKey === 'vendor_payments' ||
-        typeKey === 'advance_payments' ||
-        typeKey === 'raise_po')
+        typeKey === 'advance_payments')
     ) {
       record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
+      await record.save();
+    }
+
+    // Raise PO: the client's own in-flight word — a raised PO waits on the
+    // commercial/procurement/PMD ladder, and the register reads it that way.
+    if (result.id && typeKey === 'raise_po') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Waiting for approvals' };
       await record.save();
     }
 
@@ -448,10 +454,16 @@ export async function startChainForRecord(
   });
 
   // Same status stamps the live trigger path applies.
-  if (result.id && ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(typeKey)) {
+  if (result.id && ['po_amendments', 'vendor_payments', 'advance_payments'].includes(typeKey)) {
     await DataRecord.updateOne(
       { typeKey, ref: record.ref, deletedAt: null },
       { $set: { 'data.status': 'Under approval' } },
+    ).exec();
+  } else if (result.id && typeKey === 'raise_po') {
+    // Raise PO's in-flight word: the row waits on the approval ladder.
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Waiting for approvals' } },
     ).exec();
   } else if (result.id && typeKey === 'purchase_orders') {
     await DataRecord.updateOne(

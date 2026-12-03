@@ -89,6 +89,9 @@ export const ROLES: RoleSeed[] = [
       'compliance:approve', 'boq:view', 'boq:approve', 'dms:view',
       'dms:approve', 'workflow:view', 'workflow:create', 'workflow:approve', 'sla:view',
       'manpower:view', 'she:view', 'she:approve',
+      // CR-31: the Client KYC trio (onboarding, organizational KYC, bank
+      // details) is a PMC-suite register; the director reviews and amends it.
+      'clientkyc:view', 'clientkyc:update',
     ],
   },
   {
@@ -118,6 +121,8 @@ export const ROLES: RoleSeed[] = [
       'billing:view', 'billing:create', 'billing:update',
       'omops:view', 'cmms:view', 'she:view', 'she:approve',
       'task:view', 'task:create', 'task:update', 'task:approve',
+      // CR-31: the PM maintains the client KYC trio for their project.
+      'clientkyc:view', 'clientkyc:create', 'clientkyc:update', 'clientkyc:delete',
     ],
   },
   {
@@ -243,6 +248,9 @@ export const ROLES: RoleSeed[] = [
       'marketing:view', 'marketing:create', 'marketing:update', 'marketing:approve',
       // The CRM pipeline (pre-ERP): the General role runs it end to end.
       'crm:view', 'crm:create', 'crm:update', 'crm:approve',
+      // CR-31: the Client KYC trio is raised and kept current by the
+      // General layer that owns onboarding; PMC reviews it.
+      'clientkyc:view', 'clientkyc:create', 'clientkyc:update', 'clientkyc:delete',
       'calculator:view', 'calculator:create',
       'task:view', 'task:create', 'task:update',
       'notification:view',

@@ -8,6 +8,7 @@ import { computeCpm } from './wbs-cpm.service.js';
 import { computeVendorScores } from './vendor-score.service.js';
 import { computeDprPrefill } from './dpr-prefill.service.js';
 import { computeProcurementMis } from './procurement-mis.service.js';
+import { computeWipFinance } from './wip-finance.service.js';
 import { computeDciMis } from './dci-mis.service.js';
 import {
   createRecordController,
@@ -166,6 +167,32 @@ recordRouter.get(
     const data = await computeProcurementMis({
       projectIds,
       scopeLabel: scope.all ? 'All projects' : 'In-scope projects',
+    });
+    res.json({ ok: true, data });
+  }),
+);
+
+/**
+ * Project WIP Finance report: per project, per discipline — budget,
+ * commitment (PR/PO made), actual (advance paid + GRN posted) and assigned
+ * (actual + commitment + remaining order plan).
+ *
+ * Company-wide roll-up: it lists EVERY active project, not just the
+ * sign-in's own — a finance view, like the procurement department screen.
+ * Gated on procurement:view.
+ */
+recordRouter.get(
+  '/wip-finance',
+  requirePerm('procurement:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    // Not scoped to the user's projectIds: the WIP finance report is a
+    // company roll-up, so it reads every active project in the system.
+    const data = await computeWipFinance({
+      projectIds: null,
+      scopeLabel: 'All projects',
     });
     res.json({ ok: true, data });
   }),
