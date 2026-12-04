@@ -60,6 +60,12 @@ function f(
   };
 }
 
+/**
+ * FRD Module 01 §5.2: the verification word set. It tracks independently of
+ * the submission word on every document group of the Client KYC trio.
+ */
+const VERIF_WORDS = ['Pending Verification', 'Verified', 'Rejected'];
+
 export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
   {
     // CR-08: the single record of what the client approved, when, by whom and
@@ -657,7 +663,7 @@ f('serviceLine', 'Service line', 'select', {
     refPrefix: 'RFQ',
     titleField: 'item',
     fields: [
-      f('item', 'Item / scope', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('item', 'RFQ number', 'text', { listColumn: true, sortOrder: 10 }),
       f('prRef', 'PR reference', 'text', { listColumn: true, sortOrder: 20 }),
       f('vendorsInvited', 'Vendors invited', 'number', { align: 'right', listColumn: true, sortOrder: 30 }),
       f('offersReceived', 'Offers received', 'number', { align: 'right', listColumn: true, sortOrder: 40 }),
@@ -668,6 +674,15 @@ f('serviceLine', 'Service line', 'select', {
         required: true, defaultValue: 'Not yet issued', align: 'right', listColumn: true, sortOrder: 70,
       }),
       f('remarks', 'Remarks', 'text', { listColumn: false, sortOrder: 80 }),
+      // One RFQ covers every item it asks quotes for, so the lines live on
+      // the RFQ row as a table — the same { boqRef, qty } shape the indents
+      // use — and the BOQ Indent Desk's shared form prefills, filters and
+      // edits them. Old RFQ rows keep their single boqRef as before.
+      f('lines', 'Item lines', 'table', {
+        tableColumns: ['boqRef', 'qty'],
+        listColumn: false,
+        sortOrder: 90,
+      }),
     ],
   },
   {
@@ -3039,11 +3054,20 @@ f('serviceLine', 'Service line', 'select', {
   // (partnership deed, LLP agreement, incorporation, AOA, MOA) is an
   // operator choice: those documents are left blank and their status
   // stays Not attached, so nothing needs NA word plumbing.
+  //
+  // FRD Module 01 pass (2026-12): the register fields below carry the
+  // written FRD's statuses — Not applicable joins Attached / Not
+  // attached where the FRD names it, verification words (Pending
+  // Verification / Verified / Rejected) track independently of the
+  // submission word, and remarks capture the FRD §5.3 cases. The
+  // entity-based dynamic hiding (FRD §5.4) stays an operator choice,
+  // not a form rule.
+
   {
     key: 'client_onboarding',
     label: 'Client onboarding & KYC profile',
     description:
-      'CR-31 (client meeting 20-11-2026): the KYC file header. Unique numerical file code, year of acquiring the client, the auto-concatenated KEC/FileCode/Year file number, the client and organization names, the entity category, onboarding and introduction details, and the proprietor/partner/director list with their personal contacts, PAN and address proofs.',
+      'CR-31 + FRD Module 01 (client meeting 20-11-2026): the KYC file header. Unique numerical file code, year of acquiring the client, the auto-concatenated KEC/FileCode/Year file number, the client and organization names, the entity category, onboarding and introduction details, the individual KYC document statuses with independent verification, and the proprietor/partner/director list with their personal contacts, PAN, address proofs and photos.',
     permissionModule: 'clientkyc',
     suite: 'pmc',
     icon: 'user',
@@ -3065,11 +3089,24 @@ f('serviceLine', 'Service line', 'select', {
       f('orgName', 'Organization name', 'text', {
         required: true, listColumn: true, sortOrder: 40,
       }),
+      // FRD §2.2: the entity dropdown words. "Other" is a real option;
+      // its specifics go in the free-text spec field below — the register
+      // engine has no conditional fields, so the spec always shows and the
+      // operator fills it only when Other is chosen.
       f('entityCategory', 'Entity category / type of entity', 'select', {
-        options: ['Sole Proprietor', 'Company', 'Partnership', 'LLP', 'Other'],
+        options: [
+          'Sole Proprietor', 'Company (Private Limited)', 'Company (Public Limited)',
+          'Partnership', 'LLP', 'Joint Venture', 'Other',
+        ],
         required: true, listColumn: true, sortOrder: 50,
       }),
+      f('entityOtherSpec', 'Entity category — specify (when Other)', 'text', {
+        listColumn: false, sortOrder: 55,
+      }),
       f('onboardingDate', 'Onboarding date', 'date', { listColumn: true, sortOrder: 60 }),
+      // FRD §2.2 wants KEC-employee multi-selects; the engine has no
+      // multi-select field type, so both stay typed text — the operator
+      // types one or many names, comma separated.
       f('introducedBy', 'Introduced by (KEC employee)', 'text', {
         required: true, listColumn: true, sortOrder: 70,
       }),
@@ -3081,6 +3118,11 @@ f('serviceLine', 'Service line', 'select', {
       // proprietor. Each person carries their own contact numbers, email
       // IDs, PAN number and address-proof number; the "add multiple
       // numbers / emails" options are per person, not on the file header.
+      //
+      // FRD §2.3/§3.1: the table also carries each person's document
+      // numbers and status words. The table editor's cells are text-only,
+      // so a person's file uploads stay in the batch fields below, named
+      // by person in the file names.
       f('persons', 'Proprietor / partners / directors', 'table', {
         listColumn: false,
         sortOrder: 90,
@@ -3090,26 +3132,61 @@ f('serviceLine', 'Service line', 'select', {
           'contactNumbers',
           'emailIds',
           'panNumber',
+          'panStatus',
+          'panVerify',
           'addressProofNumber',
+          'proofType',
+          'addressProofStatus',
+          'addressProofVerify',
+          'photoStatus',
+          'photoVerify',
         ],
       }),
       // One batch per document kind, each holding multiple uploads and
-      // viewable individually. The table editor's cells are text-only, so a
-      // person's documents live in these multi-file fields, named by person
-      // in the file names.
+      // viewable individually.
       f('panDocs', 'PAN card documents', 'files', { listColumn: false, sortOrder: 95 }),
       f('addressProofDocs', 'Address proof documents', 'files', { listColumn: false, sortOrder: 96 }),
       f('photoDocs', 'Passport size photos', 'files', { listColumn: false, sortOrder: 97 }),
-      f('orgMobile', 'Registered organization mobile number', 'text', {
-        listColumn: true, sortOrder: 100,
+      // FRD §3.1: the individual document status words live on each
+      // table row; these hold the organization-level view.
+      f('indPanStatus', 'Individual PAN card status', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: false, sortOrder: 98,
       }),
-      f('orgEmail', 'Official email ID', 'text', { listColumn: true, sortOrder: 110 }),
+      f('indPanVerify', 'Individual PAN card verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 99,
+      }),
+      f('indAddrStatus', 'Individual address proof status', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: false, sortOrder: 100,
+      }),
+      f('indAddrVerify', 'Individual address proof verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 101,
+      }),
+      f('indPhotoStatus', 'Passport size photo status', 'select', {
+        options: ['Attached', 'Not attached'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: false, sortOrder: 102,
+      }),
+      f('indPhotoVerify', 'Passport size photo verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 103,
+      }),
+      f('orgMobile', 'Registered organization mobile number', 'text', {
+        listColumn: true, sortOrder: 104,
+      }),
+      f('orgEmail', 'Official email ID', 'text', { listColumn: true, sortOrder: 105 }),
       // The official email's password: "only people with rights can see it,
       // otherwise hidden" is a display rule the client applies on top of the
       // register — the value is stored like any other field.
       f('orgEmailPassword', 'Official email password', 'text', {
-        listColumn: false, sortOrder: 120,
+        listColumn: false, sortOrder: 106,
       }),
+      // FRD §5.3: remarks track the client meeting's own words plus the
+      // written FRD's cases (reason for non-submission, Not required,
+      // missing information, rejected documents, clarifications needed).
+      f('docRemarks', 'Document remarks', 'textarea', { listColumn: false, sortOrder: 107 }),
     ],
   },
 
@@ -3117,7 +3194,7 @@ f('serviceLine', 'Service line', 'select', {
     key: 'client_org_kyc',
     label: 'Client organizational KYC',
     description:
-      'CR-31 (client meeting 20-11-2026): the organization-level document set. GST, firm PAN, TAN, the partnership/LLP/company documents (partnership deed, LLP agreement, certificate of incorporation, articles and memorandum of association). Each document has an Attached / Not attached status, its reference number where the dropdown says attached, the certificate date, and the document uploads.',
+      'CR-31 + FRD Module 01 §3.2/§3.3: the organization-level document set. GST, firm PAN, TAN, the partnership/LLP/company documents (partnership deed, LLP agreement, certificate of incorporation, articles and memorandum of association). Each document has its status word (Attached / Not attached, plus Not applicable where the FRD names it), its reference number where attached, the certificate date, the uploads, and an independent verification status (Pending Verification / Verified / Rejected).',
     permissionModule: 'clientkyc',
     suite: 'pmc',
     icon: 'file-text',
@@ -3126,13 +3203,18 @@ f('serviceLine', 'Service line', 'select', {
     fields: [
       f('orgName', 'Organization', 'text', { required: true, listColumn: true, sortOrder: 10 }),
       f('gstStatus', 'GST', 'select', {
-        options: ['Attached', 'Not attached'],
+        options: ['Attached', 'Not attached', 'Not applicable'],
         required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 30,
       }),
-      f('gstNumber', 'GST number', 'text', { listColumn: true, sortOrder: 40 }),
-      f('gstDate', 'Date on GST certificate', 'date', { listColumn: false, sortOrder: 50 }),
-      f('gstValidity', 'GST validity', 'text', { listColumn: false, sortOrder: 55 }),
+      f('gstNumber', 'GSTIN', 'text', { listColumn: true, sortOrder: 40 }),
+      f('gstDate', 'Date of GST registration / certificate', 'date', { listColumn: false, sortOrder: 50 }),
+      f('gstValidity', 'GST validity / cancellation date', 'text', { listColumn: false, sortOrder: 55 }),
       f('gstDocs', 'GST documents', 'files', { listColumn: false, sortOrder: 60 }),
+      // FRD §5.2: verification tracks independently of the submission word.
+      f('gstVerify', 'GST verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 65,
+      }),
 
       f('firmPanStatus', 'Firm PAN card', 'select', {
         options: ['Attached', 'Not attached'],
@@ -3141,52 +3223,88 @@ f('serviceLine', 'Service line', 'select', {
       f('firmPanNumber', 'Firm PAN number', 'text', { listColumn: true, sortOrder: 80 }),
       f('firmPanDate', 'Date on PAN certificate', 'date', { listColumn: false, sortOrder: 90 }),
       f('firmPanDocs', 'Firm PAN documents', 'files', { listColumn: false, sortOrder: 100 }),
+      f('firmPanVerify', 'Firm PAN verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 105,
+      }),
 
       f('tanStatus', 'TAN number (if applicable)', 'select', {
-        options: ['Attached', 'Not attached'],
+        options: ['Attached', 'Not attached', 'Not applicable'],
         required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 110,
       }),
       f('tanNumber', 'TAN number', 'text', { listColumn: false, sortOrder: 120 }),
       f('tanDocs', 'TAN documents', 'files', { listColumn: false, sortOrder: 130 }),
+      f('tanVerify', 'TAN verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 135,
+      }),
 
-      // The entity-specific documents. Left blank (Not attached) when the
-      // entity category does not carry that document — the client's "shows
-      // NA automatically" rule is met by leaving the row blank.
+      // The entity-specific documents. FRD §3.3 wants them "automatically
+      // marked Not Applicable" for the other entity types; the register
+      // engine has no conditional fields, so the word is a dropdown choice
+      // the operator picks. Not attached stays legitimate for a document
+      // that applies but is not yet collected.
       f('partnershipDeedStatus', 'Partnership deed', 'select', {
-        options: ['Attached', 'Not attached'],
+        options: ['Attached', 'Not attached', 'Not applicable'],
         required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 140,
       }),
-      f('partnershipDeedDate', 'Partnership deed date', 'date', { listColumn: false, sortOrder: 150 }),
+      f('partnershipDeedDate', 'Partnership deed execution date', 'date', { listColumn: false, sortOrder: 150 }),
       f('partnershipDeedDocs', 'Partnership deed documents', 'files', { listColumn: false, sortOrder: 160 }),
+      f('partnershipDeedVerify', 'Partnership deed verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 165,
+      }),
 
       f('llpAgreementStatus', 'LLP agreement', 'select', {
-        options: ['Attached', 'Not attached'],
+        options: ['Attached', 'Not attached', 'Not applicable'],
         required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 170,
       }),
       f('llpAgreementDate', 'LLP agreement date', 'date', { listColumn: false, sortOrder: 180 }),
       f('llpAgreementDocs', 'LLP agreement documents', 'files', { listColumn: false, sortOrder: 190 }),
+      f('llpAgreementVerify', 'LLP agreement verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 195,
+      }),
 
+      // FRD §3.3.C: applies to Companies and LLPs; the reference field
+      // holds CIN for a company, LLPIN for an LLP.
       f('incorporationStatus', 'Certificate of incorporation', 'select', {
-        options: ['Attached', 'Not attached'],
+        options: ['Attached', 'Not attached', 'Not applicable'],
         required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 200,
       }),
       f('incorporationDate', 'Incorporation date', 'date', { listColumn: false, sortOrder: 210 }),
       f('cin', 'CIN / LLPIN', 'text', { listColumn: false, sortOrder: 220 }),
       f('incorporationDocs', 'Incorporation documents', 'files', { listColumn: false, sortOrder: 230 }),
+      f('incorporationVerify', 'Incorporation verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 235,
+      }),
 
       f('aoaStatus', 'Articles of association', 'select', {
-        options: ['Attached', 'Not attached'],
+        options: ['Attached', 'Not attached', 'Not applicable'],
         required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 240,
       }),
       f('aoaDate', 'AOA date', 'date', { listColumn: false, sortOrder: 250 }),
       f('aoaDocs', 'AOA documents', 'files', { listColumn: false, sortOrder: 260 }),
+      f('aoaVerify', 'AOA verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 265,
+      }),
 
       f('moaStatus', 'Memorandum of association', 'select', {
-        options: ['Attached', 'Not attached'],
+        options: ['Attached', 'Not attached', 'Not applicable'],
         required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 270,
       }),
       f('moaDate', 'MOA date', 'date', { listColumn: false, sortOrder: 280 }),
       f('moaDocs', 'MOA documents', 'files', { listColumn: false, sortOrder: 290 }),
+      f('moaVerify', 'MOA verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 295,
+      }),
+
+      // FRD §5.3: verification observations, reasons for non-submission,
+      // clarifications required from the client.
+      f('kycRemarks', 'KYC document remarks', 'textarea', { listColumn: false, sortOrder: 300 }),
     ],
   },
 
@@ -3194,7 +3312,7 @@ f('serviceLine', 'Service line', 'select', {
     key: 'client_bank_kyc',
     label: 'Client bank details & proofs',
     description:
-      'CR-31 (client meeting 20-11-2026): the banking evidence. Cancelled cheques (multiple, each with a remark), the entity bank statement and the individual/director/partner bank statements with their durations, the ITRs of individuals and of the firm, and the financial statements of the entity (Submitted / Not submitted / Not required, with a remark when not required).',
+      'CR-31 + FRD Module 01 §4: the banking evidence. The entity bank account set (FRD §4.1: the primary account, its fields, and the additional accounts, one row each, linked by account number), cancelled cheques (multiple, each with a remark and its account), the entity and individual bank statements with their from / to periods, the ITRs of individuals and of the firm by assessment year, and the financial statements of the entity year-wise with document type, not-required remark and the upload history for revised versions.',
     permissionModule: 'clientkyc',
     suite: 'pmc',
     icon: 'bank',
@@ -3202,54 +3320,147 @@ f('serviceLine', 'Service line', 'select', {
     titleField: 'orgName',
     fields: [
       f('orgName', 'Organization', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+
+      // FRD §4.1.A: every organization registers its primary bank account.
+      // The engine has no one-primary constraint across rows, so the rule
+      // is the Primary flag below: exactly one account at a time carries
+      // it, and moving it to another account is the operator changing the
+      // flag, not deleting the old account.
+      f('bankName', 'Primary bank account — bank name', 'text', {
+        required: true, listColumn: true, sortOrder: 20,
+      }),
+      f('bankBranch', 'Primary bank account — branch', 'text', { listColumn: true, sortOrder: 25 }),
+      f('bankHolder', 'Primary bank account — holder name', 'text', { listColumn: true, sortOrder: 30 }),
+      // FRD §4.1.A: the account number has restricted display. Masking is
+      // a permission rule the client applies on top of the register — the
+      // value is stored whole, and the list view is where the mask shows.
+      f('bankAccountNo', 'Primary bank account — account number', 'text', {
+        required: true, listColumn: true, sortOrder: 35,
+      }),
+      f('bankAccountType', 'Primary bank account — type', 'select', {
+        options: ['Current', 'Savings', 'Other'],
+        defaultValue: 'Current', listColumn: false, sortOrder: 40,
+      }),
+      f('bankIfsc', 'Primary bank account — IFSC code', 'text', { listColumn: true, sortOrder: 45 }),
+      f('bankStatus', 'Primary bank account — status', 'select', {
+        options: ['Active', 'Inactive'],
+        required: true, defaultValue: 'Active', align: 'right', listColumn: false, sortOrder: 50,
+      }),
+      f('bankPrimary', 'Primary bank account flag', 'select', {
+        options: ['Yes', 'No'],
+        defaultValue: 'Yes', align: 'right', listColumn: false, sortOrder: 55,
+      }),
+
+      // FRD §4.1.B: the additional accounts. One table row per account,
+      // the same fields as the primary block above; they stay on record
+      // even when they go Inactive. The account number links the row to
+      // the cheque / statement selections below.
+      f('bankAccounts', 'Additional bank accounts', 'table', {
+        listColumn: false,
+        sortOrder: 60,
+        tableColumns: [
+          'bankName', 'bankBranch', 'bankHolder', 'bankAccountNo',
+          'bankAccountType', 'bankIfsc', 'bankStatus', 'isPrimary',
+        ],
+      }),
+
       f('chequeStatus', 'Cancelled cheque of entity', 'select', {
         options: ['Attached', 'Not attached'],
-        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 30,
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 70,
       }),
-      // One row per cheque: the cheque reference, its remark and the upload.
+      // One row per cheque: FRD §4.2.A — the bank account it belongs to,
+      // the cheque reference, its remark and the upload.
       f('cheques', 'Cancelled cheques', 'table', {
         listColumn: false,
-        sortOrder: 40,
-        tableColumns: ['chequeNo', 'remark'],
+        sortOrder: 80,
+        tableColumns: ['bankAccountNo', 'chequeNo', 'remark'],
       }),
-      f('chequeDocs', 'Cancelled cheque documents', 'files', { listColumn: false, sortOrder: 45 }),
+      f('chequeDocs', 'Cancelled cheque documents', 'files', { listColumn: false, sortOrder: 90 }),
 
       f('stmtStatus', 'Bank statement of entity', 'select', {
         options: ['Attached', 'Not attached'],
-        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 50,
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 100,
       }),
-      f('stmtDuration', 'Entity statement duration', 'text', { listColumn: true, sortOrder: 60 }),
-      f('stmtDocs', 'Entity bank statement', 'files', { listColumn: false, sortOrder: 70 }),
+      // FRD §4.2.B: statements carry their period, not a free-text
+      // duration. From and to keep the retrieval the FRD asks for.
+      f('stmtPeriodFrom', 'Entity statement period — from', 'date', { listColumn: true, sortOrder: 110 }),
+      f('stmtPeriodTo', 'Entity statement period — to', 'date', { listColumn: true, sortOrder: 115 }),
+      f('stmtDocs', 'Entity bank statement', 'files', { listColumn: false, sortOrder: 120 }),
 
       f('indStmtStatus', 'Bank statement of proprietor / director / partner', 'select', {
         options: ['Attached', 'Not attached', 'Not required'],
-        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 80,
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 130,
       }),
-      f('indStmtDuration', 'Individual statement duration', 'text', { listColumn: false, sortOrder: 90 }),
-      f('indStmtDocs', 'Individual bank statements', 'files', { listColumn: false, sortOrder: 100 }),
+      // FRD §4.3: each statement record names the person it is for and the
+      // bank it is with, with the period as from / to.
+      f('indStmtName', 'Individual bank statement — person', 'text', { listColumn: true, sortOrder: 140 }),
+      f('indStmtBank', 'Individual bank statement — bank', 'text', { listColumn: false, sortOrder: 145 }),
+      f('indStmtFrom', 'Individual statement period — from', 'date', { listColumn: true, sortOrder: 150 }),
+      f('indStmtTo', 'Individual statement period — to', 'date', { listColumn: true, sortOrder: 155 }),
+      f('indStmtDocs', 'Individual bank statements', 'files', { listColumn: false, sortOrder: 160 }),
 
       f('itrIndStatus', 'ITR of individual / directors / partners', 'select', {
-        options: ['Attached', 'Not attached'],
-        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 110,
+        options: ['Attached', 'Not attached', 'Not required'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 170,
       }),
-      f('itrIndDuration', 'Individual ITR period', 'text', { listColumn: false, sortOrder: 120 }),
-      f('itrIndDocs', 'Individual ITRs', 'files', { listColumn: false, sortOrder: 130 }),
+      f('itrIndName', 'Individual ITR — person', 'text', { listColumn: true, sortOrder: 180 }),
+      // FRD §4.4: multiple assessment years. The period is the year, not
+      // a free text.
+      f('itrIndYear', 'Individual ITR assessment year', 'text', { listColumn: true, sortOrder: 185 }),
+      f('itrIndDocs', 'Individual ITRs', 'files', { listColumn: false, sortOrder: 190 }),
 
       f('itrFirmStatus', 'ITR of firm', 'select', {
-        options: ['Attached', 'Not attached'],
-        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 140,
+        options: ['Attached', 'Not attached', 'Not required'],
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 200,
       }),
-      f('itrFirmDuration', 'Firm ITR period', 'text', { listColumn: false, sortOrder: 150 }),
-      f('itrFirmDocs', 'Firm ITRs', 'files', { listColumn: false, sortOrder: 160 }),
+      f('itrFirmYear', 'Firm ITR assessment year', 'text', { listColumn: true, sortOrder: 210 }),
+      f('itrFirmDocs', 'Firm ITRs', 'files', { listColumn: false, sortOrder: 215 }),
 
       f('finStmtStatus', 'Financial statements of entity', 'select', {
         options: ['Submitted', 'Not submitted', 'Not required'],
-        required: true, defaultValue: 'Not submitted', align: 'right', listColumn: true, sortOrder: 170,
+        required: true, defaultValue: 'Not submitted', align: 'right', listColumn: true, sortOrder: 220,
+      }),
+      // FRD §4.5.A: a financial document record names its year, its type
+      // and (when the status is Not required) the reason.
+      f('finStmtYear', 'Financial year', 'text', { listColumn: true, sortOrder: 230 }),
+      f('finStmtType', 'Financial document type', 'select', {
+        options: ['Balance Sheet', 'Profit & Loss Statement', 'Cash Flow Statement', 'Other'],
+        listColumn: true, sortOrder: 235,
       }),
       f('finStmtRemark', 'Financials remark (when not required)', 'textarea', {
-        listColumn: false, sortOrder: 180,
+        listColumn: false, sortOrder: 240,
       }),
-      f('finStmtDocs', 'Financial statements', 'files', { listColumn: false, sortOrder: 190 }),
+      f('finStmtDocs', 'Financial statements', 'files', { listColumn: false, sortOrder: 245 }),
+
+      // FRD §4.5.B: revised statements are uploaded without deleting the
+      // previous versions. One table row per upload, newest last; the row
+      // that holds the employee who uploaded it and the upload date is the
+      // version history, and the last row is the latest version. The
+      // engine records every row's writer in its own audit fields, so the
+      // table repeats that for the screen, not the database.
+      f('finStmtHistory', 'Financial document history', 'table', {
+        listColumn: false,
+        sortOrder: 250,
+        tableColumns: ['version', 'docType', 'uploadedBy', 'uploadDate'],
+      }),
+
+      // FRD §5.2: verification per document group.
+      f('bankVerify', 'Bank details verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 260,
+      }),
+      f('itrVerify', 'ITR verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 265,
+      }),
+      f('finVerify', 'Financial statements verification', 'select', {
+        options: VERIF_WORDS,
+        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 270,
+      }),
+
+      // FRD §5.3: verification observations, reasons for non-submission,
+      // clarifications required from the client.
+      f('bankRemarks', 'Bank document remarks', 'textarea', { listColumn: false, sortOrder: 275 }),
     ],
   },
 
