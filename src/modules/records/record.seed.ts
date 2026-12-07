@@ -1160,6 +1160,13 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: false,
         sortOrder: 120,
       }),
+      // RA Bill supporting documents: Excel, Word, image, PDF — any mix.
+      // The generic RecordForm uploads each pick, so the attachment surface
+      // needs no bespoke component; the field carries the file descriptors.
+      f('documents', 'RA Bill documents', 'files', {
+        listColumn: false,
+        sortOrder: 130,
+      }),
     ],
   },
   {
@@ -1269,7 +1276,7 @@ f('serviceLine', 'Service line', 'select', {
         // WBS register: the day's report maps to this project's plan.
         optionsFromScope: 'project',
         // MS-Project main level: only the plan's top-level rows (the phases,
-        // whose parentCode is blank) are main tasks. The sub-task picker
+        // whose parentCode is the project root WBS-00) are main tasks. The sub-task picker
         // below then shows the tasks under the picked phase.
         optionsFromWhere: { parentCode: '' },
       }),
@@ -1510,7 +1517,7 @@ f('serviceLine', 'Service line', 'select', {
     key: 'work_packages',
     label: 'Work packages',
     description:
-      'EVM work packages. Earned value, actual cost and planned value feed the schedule and cost indices.',
+      'EVM work packages. Earned value, actual cost and planned value feed the schedule and cost indices. One row per package; project-wise EVM rolls these up from the project start to the selected date.',
     permissionModule: 'sla',
     suite: 'epc',
     icon: 'chart',
@@ -1518,7 +1525,9 @@ f('serviceLine', 'Service line', 'select', {
     titleField: 'name',
     fields: [
       f('name', 'Work package', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('projectId', 'Project', 'text', { listColumn: true, sortOrder: 11 }),
       f('rule', 'Measurement rule', 'text', { listColumn: true, sortOrder: 20 }),
+      f('date', 'As of date', 'date', { listColumn: true, sortOrder: 25 }),
       f('bac', 'BAC (₹L)', 'currency', { required: true, align: 'right', listColumn: true, sortOrder: 30 }),
       f('pctComplete', '% complete', 'percent', { defaultValue: '0', align: 'right', listColumn: true, sortOrder: 40 }),
       f('pv', 'PV (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 50 }),
