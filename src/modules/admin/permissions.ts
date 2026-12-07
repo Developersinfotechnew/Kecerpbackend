@@ -47,7 +47,8 @@ export const MODULES = [
   // register permission gate independently of the workflow engine.
   'clientapproval',
   // CR-31: the Client KYC trio (onboarding, organizational KYC, bank details).
-  // Lives in the PMC suite; the three registers gate as one module.
+  // Lives in the General (backoffice) suite; the three registers gate as one
+  // module.
   'clientkyc',
   // CR-02: the two-way client portal surface.
   'portal',
@@ -89,7 +90,7 @@ export const MODULE_SUITE: Record<
   workflow: 'shared',
   admin: 'shared',
   clientapproval: 'shared',
-  clientkyc: 'pmc',
+  clientkyc: 'backoffice',
   portal: 'shared',
 };
 

@@ -1189,13 +1189,15 @@ export const NAV_SEED: NavSeed[] = [
   },
 
   // CR-31: the Client KYC trio from the 20-11-2026 client meeting. Three
-  // PMC-suite screens over the client_onboarding, client_org_kyc and
-  // client_bank_kyc registers (record.seed.ts). Each screen is a dashboard
-  // strip over the register plus the register's own add/edit/delete.
+  // General-suite (backoffice) screens over the client_onboarding,
+  // client_org_kyc and client_bank_kyc registers (record.seed.ts). Each
+  // screen is a dashboard strip over the register plus the register's own
+  // add/edit/delete. Moved out of PMC per client 2026-07: KYC is intake,
+  // not delivery control.
   {
-    suite: 'pmc',
+    suite: 'backoffice',
     group: 'Client KYC',
-    path: '/pmc/onboarding',
+    path: '/backoffice/onboarding',
     label: 'Onboarding',
     icon: 'user',
     description: 'Client KYC file: code, year, entity category, person list, contacts.',
@@ -1204,9 +1206,9 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 1050,
   },
   {
-    suite: 'pmc',
+    suite: 'backoffice',
     group: 'Client KYC',
-    path: '/pmc/org-kyc',
+    path: '/backoffice/org-kyc',
     label: 'Organizational KYC',
     icon: 'file-text',
     description: 'GST, firm PAN, TAN, deed, LLP, incorporation, AOA and MOA document set.',
@@ -1215,9 +1217,9 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 1060,
   },
   {
-    suite: 'pmc',
+    suite: 'backoffice',
     group: 'Client KYC',
-    path: '/pmc/bank-details',
+    path: '/backoffice/bank-details',
     label: 'Bank details',
     icon: 'bank',
     description: 'Cancelled cheques, bank statements, ITRs and financial statement evidence.',

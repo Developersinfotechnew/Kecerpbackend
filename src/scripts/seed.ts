@@ -457,6 +457,14 @@ async function seedNav(): Promise<void> {
       { upsert: true },
     ).exec();
   }
+  // CR-31 move: the Client KYC trio left the PMC suite for General. The
+  // seed upserts the new /backoffice/* paths but cannot delete rows keyed by
+  // the old /pmc/* paths, so deactivate them here — the routes no longer
+  // exist and the entries would dead-link in every sidebar.
+  await NavEntry.updateMany(
+    { path: { $in: ['/pmc/onboarding', '/pmc/org-kyc', '/pmc/bank-details'] } },
+    { $set: { isActive: false } },
+  ).exec();
   logger.info({ count: NAV_SEED.length }, 'nav entries seeded');
 }
 
