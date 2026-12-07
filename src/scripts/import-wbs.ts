@@ -40,7 +40,6 @@ if (!wbsType) {
 }
 
 // Load the L2 data from sibling JSON file
-const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const dataPath = `${__dirname}../outputs/wbs-l2-data.json`;
 const rawRows: Array<{ task: number; desc: string; duration: number }> =
   JSON.parse(readFileSync(dataPath, 'utf-8'));
@@ -79,7 +78,7 @@ function levelFrom(code: number): string {
 
 // Pre-compute WBS codes
 const codeToWbs = new Map<number, string>();
-rawRows.forEach(r => codeToWbs.set(r.code, wbsCodeFrom(r.code)));
+rawRows.forEach(r => codeToWbs.set(r.task, wbsCodeFrom(r.task)));
 
 // Counter
 const counter = await Counter.findByIdAndUpdate(
@@ -91,9 +90,13 @@ let seq = counter.seq - rawRows.length;
 
 // Build documents
 const docs = rawRows.map(r => {
-  const parentCode = parentOf(r.code);
-  const parentWbs = parentCode !== null ? (codeToWbs.get(parentCode) ?? '') : 'WBS-00';
-  const wbsCode = codeToWbs.get(r.code)!;
+  const parentCode = parentOf(r.task);
+  // Roots (phases) carry a blank parentCode — the same convention the planner
+  // mirror and the DSR main-task filter (optionsFromWhere: { parentCode: '' })
+  // use. Never the literal 'WBS-00': no such row exists in the register, and
+  // the DSR picker only matches a blank value.
+  const parentWbs = parentCode !== null ? (codeToWbs.get(parentCode) ?? '') : '';
+  const wbsCode = codeToWbs.get(r.task)!;
 
   seq++;
   return {
@@ -104,8 +107,8 @@ const docs = rawRows.map(r => {
     data: {
       wbsCode,
       description: r.desc,
-      level: levelFrom(r.code),
-      parentCode,
+      level: levelFrom(r.task),
+      parentCode: parentWbs,
       discipline: 'General',
       owner: '',
       duration: r.duration || null,
@@ -137,23 +140,23 @@ for (let i = 0; i < docs.length; i += BATCH) {
 }
 
 // Summary
-const rootCount = docs.filter(d => d.data.parentCode === 'WBS-00').length;
+const rootCount = docs.filter(d => d.data.parentCode === '').length;
 const childCount = total - rootCount;
 console.log(`\nDone. ${total} WBS rows imported for project ${PROJECT_ID}`);
-console.log(`  ${rootCount} root tasks (parentCode: WBS-00) -> DSR "Main task" picker`);
+console.log(`  ${rootCount} root tasks (parentCode blank) -> DSR "Main task" picker`);
 console.log(`  ${childCount} child tasks (parentCode points to parent) -> DSR "Sub task" picker`);
 
 // Verify
 const sampleRoot = await DataRecord.findOne({
   typeKey: 'wbs_register',
   projectId: projectIdObj,
-  'data.parentCode': 'WBS-00',
+  'data.parentCode': '',
 }).limit(1).exec();
 
 const roots = await DataRecord.find({
   typeKey: 'wbs_register',
   projectId: projectIdObj,
-  'data.parentCode': 'WBS-00',
+  'data.parentCode': '',
 }).limit(5).exec();
 
 console.log('\nRoot tasks (should show in Main task picker):');
