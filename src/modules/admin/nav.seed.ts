@@ -314,6 +314,21 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 41,
   },
   {
+    // Head Office Task Assign: superadmin and director assign tasks to
+    // employees; the employee updates status and note; management watches.
+    // The screen is /head-office/tasks, gated on ho-task:view.
+    suite: 'shared',
+    group: 'Administration',
+    path: '/head-office/tasks',
+    label: 'Task assign',
+    icon: 'clipboard',
+    description:
+      'Head office work items: super admin or director assigns a task to an employee, the employee updates it, management sees the result.',
+    requiredPermission: 'ho-task:view',
+    modules: ['ho-task'],
+    sortOrder: 43,
+  },
+  {
     suite: 'shared',
     group: 'Administration',
     path: '/admin/setup',

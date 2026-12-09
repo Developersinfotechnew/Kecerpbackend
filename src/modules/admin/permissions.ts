@@ -23,6 +23,8 @@ export const MODULES = [
   'marketing',
   'calculator',
   'task',
+  // Head Office task assign: superadmin/director assign, employees update.
+  'ho-task',
   'notification',
   'crm',
   'project',
@@ -69,6 +71,7 @@ export const MODULE_SUITE: Record<
   marketing: 'backoffice',
   calculator: 'backoffice',
   task: 'backoffice',
+  'ho-task': 'shared',
   notification: 'backoffice',
   crm: 'epc',
   project: 'shared',

@@ -1,0 +1,294 @@
+import { Router, type Request } from 'express';
+
+import { errors } from '../../core/errors/index.js';
+import { asyncHandler } from '../../core/middleware/index.js';
+import { authenticate } from '../admin/auth.middleware.js';
+import { requirePerm } from '../admin/authz.middleware.js';
+import { User } from '../admin/user.model.js';
+import { Project } from '../project/project.model.js';
+import {
+  HO_TASK_CATEGORIES,
+  HO_TASK_STATUSES,
+  HoTask,
+  type HoTaskStatus,
+} from './ho-task.model.js';
+
+/**
+ * Head Office Task Assign.
+ *
+ * Mounted at /api/admin/ho-tasks:
+ *
+ *   GET    /ho-tasks          the overview, optionally narrowed
+ *   GET    /ho-tasks/users    the employee picker (active users)
+ *   POST   /ho-tasks          assign a task (ho-task:create)
+ *   PATCH  /ho-tasks/:id      update status / note (ho-task:update)
+ *
+ * Role shape:
+ * - Assigning is a management act: `ho-task:create` lands on the superadmin
+ *   and director roles (plus ceo).
+ * - Updating is the employee's own task, or the assigner's. The middleware
+ *   gate is `ho-task:update`; the route adds the ownership check, because a
+ *   granted update must not let one employee rewrite another's task.
+ */
+export const hoTaskRouter = Router();
+
+hoTaskRouter.use(authenticate);
+
+function serialize(doc: {
+  _id: unknown;
+  title: string;
+  description: string;
+  assigneeId: unknown;
+  assigneeName: string;
+  assigneeEmail: string;
+  assigneeRole: string;
+  assignedById: unknown;
+  assignedByName: string;
+  category: string;
+  projectId: unknown;
+  projectName: string;
+  linkedRef: string;
+  progress: number;
+  dueDate: Date | null;
+  priority: string;
+  status: string;
+  updateNote: string;
+  updatedAtBy: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}): Record<string, unknown> {
+  return {
+    id: String(doc._id),
+    title: doc.title,
+    description: doc.description,
+    assignee: {
+      id: String(doc.assigneeId),
+      name: doc.assigneeName,
+      email: doc.assigneeEmail,
+      role: doc.assigneeRole,
+    },
+    assignedBy: {
+      id: String(doc.assignedById),
+      name: doc.assignedByName,
+    },
+    category: doc.category,
+    project: doc.projectId ? { id: String(doc.projectId), name: doc.projectName } : null,
+    linkedRef: doc.linkedRef,
+    progress: doc.progress,
+    dueDate: doc.dueDate,
+    priority: doc.priority,
+    status: doc.status,
+    updateNote: doc.updateNote,
+    updatedAtBy: doc.updatedAtBy,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+// ---- Employee picker -------------------------------------------------------
+// Active users only; locked and deactivated accounts are not assignable.
+hoTaskRouter.get(
+  '/users',
+  requirePerm('ho-task:view'),
+  asyncHandler(async (_req, res) => {
+    const users = await User.find({ isActive: true, deletedAt: null })
+      .sort({ name: 1 })
+      .exec();
+    res.json({
+      ok: true,
+      data: users.map((u) => ({
+        id: String(u._id),
+        name: u.name,
+        email: u.email,
+        role: u.roleName,
+      })),
+    });
+  }),
+);
+
+// ---- Overview ----------------------------------------------------------------
+// `?mine=1` returns only the caller's tasks; `?status=` narrows the list.
+// Registered before `/:id` so a literal segment is never read as an id.
+hoTaskRouter.get(
+  '/',
+  requirePerm('ho-task:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) throw errors.unauthenticated();
+
+    const status = String(req.query.status ?? '');
+    const filter: Record<string, unknown> = {};
+    if (status && HO_TASK_STATUSES.includes(status as HoTaskStatus)) {
+      filter.status = status;
+    }
+    const category = String(req.query.category ?? '');
+    if (category && HO_TASK_CATEGORIES.includes(category as (typeof HO_TASK_CATEGORIES)[number])) {
+      filter.category = category;
+    }
+    if (req.query.projectId) filter.projectId = req.query.projectId;
+    if (req.query.mine !== '1' && req.query.assignee) filter.assigneeId = req.query.assignee;
+    // Free-text over title, description, note, linked ref.
+    const q = String(req.query.search ?? '').trim();
+    if (q) {
+      filter.$or = [
+        { title: new RegExp(q, 'i') },
+        { description: new RegExp(q, 'i') },
+        { updateNote: new RegExp(q, 'i') },
+        { linkedRef: new RegExp(q, 'i') },
+      ];
+    }
+    // Scoping is decided server side, not in the UI: the management roles
+    // (super admin, director, ceo) see the whole board; every other user sees
+    // only their own tasks no matter what ?mine says. Role, not permission:
+    // a moduleAccess override can add the assign panel, but it must not widen
+    // who gets to read other people's tasks.
+    const MANAGEMENT_ROLES = new Set(['superadmin', 'pmcdirector', 'ceo']);
+    const isManagement = MANAGEMENT_ROLES.has(user.role);
+    if (!isManagement || req.query.mine === '1') filter.assigneeId = user.id;
+
+    const docs = await HoTask.find(filter).sort({ createdAt: -1 }).limit(500).exec();
+    res.json({ ok: true, data: docs.map(serialize) });
+  }),
+);
+
+// ---- Assign --------------------------------------------------------------------
+hoTaskRouter.post(
+  '/',
+  requirePerm('ho-task:create'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) throw errors.unauthenticated();
+
+    const body = req.body as {
+      title?: string;
+      description?: string;
+      assigneeId?: string;
+      projectId?: string | null;
+      linkedRef?: string;
+      category?: string;
+      dueDate?: string | null;
+      priority?: 'low' | 'medium' | 'high';
+    };
+
+    const title = String(body.title ?? '').trim();
+    const description = String(body.description ?? '').trim();
+    const assigneeId = String(body.assigneeId ?? '').trim();
+
+    if (!title || !description || !assigneeId) {
+      throw errors.validation('title, description and assigneeId are required');
+    }
+
+    const assignee = await User.findById(assigneeId).exec();
+    if (!assignee || assignee.deletedAt !== null || !assignee.isActive) {
+      throw errors.validation('Assignee is not an active user account');
+    }
+
+    const priority =
+      body.priority === 'low' || body.priority === 'high' ? body.priority : 'medium';
+    const category: string = HO_TASK_CATEGORIES.includes(
+      body.category as (typeof HO_TASK_CATEGORIES)[number],
+    )
+      ? (body.category as string)
+      : 'other';
+    const linkedRef = String(body.linkedRef ?? '').trim().slice(0, 120);
+    const dueDate = body.dueDate ? new Date(body.dueDate) : null;
+    if (dueDate && Number.isNaN(dueDate.getTime())) {
+      throw errors.validation('dueDate is not a valid date');
+    }
+
+    // The plant link is optional (head-office-only work has no plant). When
+    // given it must exist, so the board never carries a dangling project.
+    let projectDoc: { name: string } | null = null;
+    if (body.projectId) {
+      projectDoc = await Project.findById(body.projectId)
+        .select('name')
+        .exec()
+        .catch(() => null);
+      if (!projectDoc || projectDoc.deletedAt !== null) {
+        throw errors.validation('projectId does not match an active project');
+      }
+    }
+
+    const doc = await HoTask.create({
+      title,
+      description,
+      assigneeId: assignee._id,
+      assigneeName: assignee.name,
+      assigneeEmail: assignee.email,
+      assigneeRole: assignee.roleName,
+      assignedById: user.id,
+      assignedByName: user.name,
+      category,
+      projectId: projectDoc ? projectDoc._id : null,
+      projectName: projectDoc ? projectDoc.name : '',
+      linkedRef,
+      dueDate,
+      priority,
+      status: 'open',
+    });
+
+    res.status(201).json({ ok: true, data: serialize(doc) });
+  }),
+);
+
+// ---- Update ---------------------------------------------------------------------
+// Ownership is the point of this screen: an employee updates their own task,
+// the assigner updates theirs. Anyone else with the grant still 403s, even
+// though they could read the list.
+hoTaskRouter.patch(
+  '/:id',
+  requirePerm('ho-task:update'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) throw errors.unauthenticated();
+
+    const doc = await HoTask.findById(req.params.id).exec();
+    if (!doc) throw errors.notFound('Task not found');
+
+    const isAssignee = String(doc.assigneeId) === user.id;
+    const isAssigner = String(doc.assignedById) === user.id;
+    if (!isAssignee && !isAssigner) {
+      throw errors.forbidden('Only the assignee or the assigner may update this task');
+    }
+
+    const body = req.body as {
+      status?: string;
+      updateNote?: string;
+      progress?: number;
+      assigneeId?: string;
+    };
+
+    if (body.status !== undefined) {
+      if (!HO_TASK_STATUSES.includes(body.status as HoTaskStatus)) {
+        throw errors.validation(`status must be one of ${HO_TASK_STATUSES.join(', ')}`);
+      }
+      doc.status = body.status as HoTaskStatus;
+    }
+    if (body.updateNote !== undefined) {
+      doc.updateNote = String(body.updateNote).trim();
+    }
+    // Progress is the employee's own estimate, clamped 0–100. Completed
+    // status snaps it to 100; that keeps the board and the note in agreement.
+    if (body.progress !== undefined) {
+      const n = Number(body.progress);
+      doc.progress = Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 0;
+    }
+    if (doc.status === 'completed') doc.progress = 100;
+    // Only the assigner (management) may point a task at another employee.
+    // The assignee's PATCH can never move the task off themselves.
+    if (body.assigneeId !== undefined && isAssigner && !isAssignee) {
+      const target = await User.findById(body.assigneeId).exec();
+      if (!target || target.deletedAt !== null || !target.isActive) {
+        throw errors.validation('New assignee is not an active user account');
+      }
+      doc.assigneeId = target._id;
+      doc.assigneeName = target.name;
+      doc.assigneeEmail = target.email;
+      doc.assigneeRole = target.roleName;
+    }
+    doc.updatedAtBy = user.name;
+
+    await doc.save();
+    res.json({ ok: true, data: serialize(doc) });
+  }),
+);

@@ -88,6 +88,8 @@ export const ROLES: RoleSeed[] = [
       'procurement:view', 'procurement:approve', 'compliance:view',
       'compliance:approve', 'boq:view', 'boq:approve', 'dms:view',
       'dms:approve', 'workflow:view', 'workflow:create', 'workflow:approve', 'sla:view',
+      // Head Office task assign: the director assigns tasks head-office-wide.
+      'ho-task:view', 'ho-task:create', 'ho-task:update',
       'manpower:view', 'she:view', 'she:approve',
       // CR-31: the Client KYC trio (onboarding, organizational KYC, bank
       // details) is a PMC-suite register; the director reviews and amends it.
@@ -121,6 +123,8 @@ export const ROLES: RoleSeed[] = [
       'billing:view', 'billing:create', 'billing:update',
       'omops:view', 'cmms:view', 'she:view', 'she:approve',
       'task:view', 'task:create', 'task:update', 'task:approve',
+      // Head Office task assign: the PM sees tasks but does not assign them.
+      'ho-task:view',
       // CR-31: the PM maintains the client KYC trio for their project.
       'clientkyc:view', 'clientkyc:create', 'clientkyc:update', 'clientkyc:delete',
     ],
@@ -136,6 +140,7 @@ export const ROLES: RoleSeed[] = [
       'boq:view', 'boq:create', 'boq:update', 'omops:view', 'omops:create', 'omops:update',
       'cmms:view', 'cmms:create', 'cmms:update', 'quality:view',
       'quality:create', 'she:view', 'she:create', 'dms:view',
+      'ho-task:view', 'ho-task:update',
       'workflow:view', 'workflow:create', 'engineering:view',
     ],
   },
@@ -156,6 +161,7 @@ export const ROLES: RoleSeed[] = [
       'quality:view',
       'omops:view', 'omops:create', 'omops:update',
       'dms:view',
+      'ho-task:view', 'ho-task:update',
       'workflow:view', 'workflow:create', 'workflow:approve',
     ],
   },
@@ -168,6 +174,7 @@ export const ROLES: RoleSeed[] = [
     permissions: [
       'procurement:view', 'procurement:create', 'procurement:update',
       'procurement:approve', 'project:view', 'boq:view', 'dms:view',
+      'ho-task:view', 'ho-task:update',
       'spares:view', 'workflow:view', 'workflow:create', 'workflow:approve',
     ],
   },
@@ -179,6 +186,7 @@ export const ROLES: RoleSeed[] = [
     approvalLimit: 0,
     permissions: [
       'spares:view', 'spares:create', 'spares:update', 'procurement:view',
+      'ho-task:view', 'ho-task:update',
       'project:view', 'workflow:view', 'workflow:create',
     ],
   },
@@ -192,6 +200,7 @@ export const ROLES: RoleSeed[] = [
       'project:view', 'procurement:view', 'boq:view', 'sla:view',
       'billing:view', 'billing:create', 'billing:update', 'billing:approve',
       'sla:update', 'dms:view', 'dms:create', 'workflow:view', 'workflow:create',
+      'ho-task:view', 'ho-task:update',
       'workflow:approve', 'manpower:view',
     ],
   },
@@ -205,6 +214,7 @@ export const ROLES: RoleSeed[] = [
       'compliance:view', 'compliance:create', 'compliance:update',
       'dms:view', 'dms:create', 'dms:update', 'dms:approve',
       'project:view', 'workflow:view', 'workflow:create',
+      'ho-task:view', 'ho-task:update',
       'she:view', 'she:create', 'she:approve',
     ],
   },
@@ -225,6 +235,7 @@ export const ROLES: RoleSeed[] = [
       'hr:approve',
       'task:view',
       'task:create',
+      'ho-task:view', 'ho-task:update',
       'expense:view',
       'expense:approve',
     ],
@@ -254,6 +265,7 @@ export const ROLES: RoleSeed[] = [
       'calculator:view', 'calculator:create',
       'task:view', 'task:create', 'task:update',
       'notification:view',
+      'ho-task:view', 'ho-task:update',
       'project:view', 'dms:view', 'dms:create', 'workflow:view', 'workflow:create',
     ],
   },

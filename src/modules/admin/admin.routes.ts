@@ -25,6 +25,7 @@ import {
   listClientsController,
   updateClientController,
 } from './client.controller.js';
+import { hoTaskRouter } from '../ho-task/ho-task.routes.js';
 
 export const adminRouter = Router();
 
@@ -249,3 +250,7 @@ adminRouter.delete(
   requirePerm('admin:delete'),
   asyncHandler(deleteUserController),
 );
+
+// Head Office Task Assign: its own router (auth, permission gates and the
+// ownership check on update live there), nested under /api/admin.
+adminRouter.use('/ho-tasks', hoTaskRouter);
