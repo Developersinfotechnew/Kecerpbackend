@@ -5,7 +5,7 @@ import { asyncHandler } from '../../core/middleware/index.js';
 import { authenticate } from '../admin/auth.middleware.js';
 import { requirePerm } from '../admin/authz.middleware.js';
 import { User } from '../admin/user.model.js';
-import { Project } from '../project/project.model.js';
+import { Project, type IProject } from '../project/project.model.js';
 import {
   HO_TASK_CATEGORIES,
   HO_TASK_STATUSES,
@@ -198,10 +198,9 @@ hoTaskRouter.post(
 
     // The plant link is optional (head-office-only work has no plant). When
     // given it must exist, so the board never carries a dangling project.
-    let projectDoc: { name: string } | null = null;
+    let projectDoc: IProject | null = null;
     if (body.projectId) {
       projectDoc = await Project.findById(body.projectId)
-        .select('name')
         .exec()
         .catch(() => null);
       if (!projectDoc || projectDoc.deletedAt !== null) {
