@@ -1865,6 +1865,7 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
     if (!row || typeof row !== 'object') continue;
     const main = String(row.mainTask ?? '').trim();
     const sub = String(row.subTask ?? '').trim();
+    const activity = String(row.activity ?? '').trim();
     // Quantity columns drive the %: with both on the row, the certified %
     // converts as actual / estimated × 100 (capped at 100). The form does
     // the same live; this is the approval-time authority so a report edited
@@ -1875,10 +1876,11 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
     if (Number.isFinite(est) && est > 0 && Number.isFinite(act)) {
       pct = Math.min(100, Math.round((act / est) * 100));
     }
-    if (main === '' && sub === '' && !Number.isFinite(Number(pct))) continue;
+    if (main === '' && sub === '' && activity === '' && !Number.isFinite(Number(pct))) continue;
     cert(main, pct);
     cert(sub, pct);
-    if (main !== '' || sub !== '') usedTable = true;
+    cert(activity, pct);
+    if (main !== '' || sub !== '' || activity !== '') usedTable = true;
   }
   // Legacy shape: one % complete for the report's picked main + sub tasks.
   let legacyMain = '';

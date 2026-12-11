@@ -1282,13 +1282,14 @@ f('serviceLine', 'Service line', 'select', {
       // the plan's roots are the main tasks and their direct children are
       // the sub tasks, project by project. Each row of the table lists a
       // main task, then the sub tasks under just that one.
-      f('planTasks', 'Plan tasks (main / sub task, quantity, % complete)', 'table', {
+      f('planTasks', 'Plan tasks (main / sub task / activity, quantity, % complete)', 'table', {
         listColumn: true,
         sortOrder: 25,
-        tableColumns: ['mainTask', 'subTask', 'qtyEstimated', 'qtyActual', 'percentComplete'],
+        tableColumns: ['mainTask', 'subTask', 'activity', 'qtyEstimated', 'qtyActual', 'percentComplete'],
         tableColumnSpecs: [
           { key: 'mainTask', label: 'Main task', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', level: 'root' },
           { key: 'subTask', label: 'Sub task', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', level: 'child', parentCell: 'mainTask' },
+          { key: 'activity', label: 'Activity', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', level: 'grandchild', parentCell: 'subTask' },
           { key: 'qtyEstimated', label: 'Qty estimated', type: 'number', min: 0 },
           { key: 'qtyActual', label: 'Qty actual', type: 'number', min: 0 },
           // With both quantities the % is not typed: it converts as
