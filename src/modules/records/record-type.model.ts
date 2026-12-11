@@ -149,7 +149,7 @@ export interface IRecordField {
     type: 'text' | 'select' | 'number' | 'percent';
     optionsFrom?: string;
     optionsFromScope?: string;
-    level?: 'root' | 'child';
+    level?: 'root' | 'child' | 'grandchild';
     parentCell?: string;
     min?: number;
     max?: number;
