@@ -49,6 +49,8 @@ function f(
     ...(rest.pattern !== undefined ? { pattern: rest.pattern } : {}),
     // CR-11: table fields declare their row keys.
     ...(rest.tableColumns !== undefined ? { tableColumns: rest.tableColumns } : {}),
+    // DSR plan-tasks table: per-column cell editors.
+    ...(rest.tableColumnSpecs !== undefined ? { tableColumnSpecs: rest.tableColumnSpecs } : {}),
     // Vendor-list pattern: a select points at a source register and RecordForm
     // loads its live rows as options. Omitted keys stay absent.
     ...(rest.optionsFrom !== undefined ? { optionsFrom: rest.optionsFrom } : {}),
@@ -541,6 +543,13 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
       f('raisedBy', 'Raised by', 'text', {
         listColumn: false,
         sortOrder: 50,
+      }),
+      // DSR raise-requirement tab: the daily site report that raised this
+      // requirement, so the site line and the procurement line stay linked.
+      // Written by the tab's prefill, not typed.
+      f('dsrRef', 'Raised from DSR', 'text', {
+        listColumn: true,
+        sortOrder: 14,
       }),
       f('value', 'Value (₹L)', 'currency', {
         align: 'right',
@@ -1263,50 +1272,30 @@ f('serviceLine', 'Service line', 'select', {
     fields: [
       f('date', 'Date', 'date', { required: true, listColumn: true, sortOrder: 10 }),
       f('activity', 'Activity', 'text', { required: true, listColumn: true, sortOrder: 20 }),
-      // Client log: the DSR is also part of the activity/task plan. The
-      // site engineer selects the main task from the plan, not types it:
-      // the dropdown lists WBS codes across projects so the day's report
-      // always has a task to map to, even when the current project has no
-      // WBS rows yet.
-      f('planTask', 'Main task / phase (WBS code)', 'select', {
+      // Client log: the DSR is also part of the activity/task plan. One
+      // DSR now carries a list of plan tasks — every main task the crew
+      // touched that day and, under each, the sub tasks — each row with
+      // its own % completion. When the report's chain is approved by the
+      // project engineer, each row's % certifies that task.
+      //
+      // The pickers read the project planner's plan, not the WBS register:
+      // the plan's roots are the main tasks and their direct children are
+      // the sub tasks, project by project. Each row of the table lists a
+      // main task, then the sub tasks under just that one.
+      f('planTasks', 'Plan tasks (main / sub task, quantity, % complete)', 'table', {
         listColumn: true,
         sortOrder: 25,
-        optionsFrom: 'wbs_register',
-        // Pull the main task from the record's own project, not the global
-        // WBS register: the day's report maps to this project's plan.
-        optionsFromScope: 'project',
-        // MS-Project main level: only the plan's top-level rows (the phases,
-        // whose parentCode is the project root WBS-00) are main tasks. The sub-task picker
-        // below then shows the tasks under the picked phase.
-        optionsFromWhere: { parentCode: '' },
-      }),
-      // Client log (item 1): the second dropdown lists the sub tasks of the
-      // main task just chosen — "1 containing phase (main WBS) and another
-      // containing tasks (sub task)". It is the same WBS register, narrowed
-      // to the rows whose parent is the chosen main task's WBS code.
-      f('subTask', 'Sub task (WBS code)', 'select', {
-        listColumn: true,
-        sortOrder: 26,
-        optionsFrom: 'wbs_register',
-        // Same source as the main task, scoped to the record's project so the
-        // child list is this project's plan, not another project's WBS.
-        optionsFromScope: 'project',
-        // Narrow the WBS list to the rows whose parent is the main task the
-        // engineer just picked. planTask holds the main task's description
-        // title, so the filter identifies it through the same title and
-        // matches its wbsCode against the sub rows' parentCode.
-        optionsFromFilter: { fromField: 'planTask', matchField: 'parentCode', sourceKey: 'wbsCode' },
-      }),
-      // Client log (item 3): the site engineer types the day's % completion
-      // for the picked task. When the report's chain is approved by the
-      // project engineer, that number is what the planning row and the task
-      // activity are updated with.
-      f('percentComplete', '% complete', 'percent', {
-        align: 'right',
-        min: 0,
-        max: 100,
-        listColumn: true,
-        sortOrder: 27,
+        tableColumns: ['mainTask', 'subTask', 'qtyEstimated', 'qtyActual', 'percentComplete'],
+        tableColumnSpecs: [
+          { key: 'mainTask', label: 'Main task', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', level: 'root' },
+          { key: 'subTask', label: 'Sub task', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', level: 'child', parentCell: 'mainTask' },
+          { key: 'qtyEstimated', label: 'Qty estimated', type: 'number', min: 0 },
+          { key: 'qtyActual', label: 'Qty actual', type: 'number', min: 0 },
+          // With both quantities the % is not typed: it converts as
+          // actual / estimated × 100 (capped at 100) and that number is
+          // what certifies the plan task on approval.
+          { key: 'percentComplete', label: '% complete', type: 'percent', min: 0, max: 100 },
+        ],
       }),
       f('item', 'Item', 'text', { listColumn: true, sortOrder: 30 }),
       f('received', 'Received', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 40 }),

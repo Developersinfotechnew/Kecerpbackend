@@ -1813,15 +1813,21 @@ export async function cancel(instanceId: string, actorRole: string): Promise<voi
  * inconsistency, not a reason to roll back the approval.
  */
 /**
- * Client DSR log (item 3): when the project engineer signs off a daily site
- * report, the day's typed % completion is what certifies the progress. This
- * writes that number onto the planning task and the sub task the report
- * picked, in both the WBS register (the task rows) and the project planner's
- * stored plan (the Gantt node), so the plan reflects the verified number the
+ * When the project engineer signs off a daily site report, the % the
+ * engineer typed certifies the progress. The report's plan-tasks table
+ * (one row per main task / sub task / %) drives the write: each task's
+ * name gets its own % — not one number for the whole report. This stamps
+ * both the WBS register (the task rows) and the project planner's stored
+ * plan (the Gantt nodes), so the plan reflects the verified numbers the
  * engineer typed, not the report's draft.
  *
- * The DSR row stores the picked tasks as the WBS register's description text
- * (the dropdown's title), so the match is by description. A missing field or
+ * Older reports hold the single-pick shape: one main task, one sub task,
+ * one report-level % complete. When the plan-tasks table is absent or
+ * empty, that one % is used for both of its picked tasks, so a report
+ * written before the table landed still certifies on approval.
+ *
+ * The DSR row stores the picked tasks as the plan's task text (the picker's
+ * title), so the match is by name, case-insensitively. A missing field or
  * an unmatchable task is a no-op, never a failure that would block the
  * approval that just closed — a progress sync is a data nicety, not the
  * decision.
@@ -1837,60 +1843,113 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
   }
 
   const data = dsr.data as Record<string, unknown>;
-  const pct = Number(data.percentComplete);
-  const mainDesc = String(data.planTask ?? '').trim();
-  const subDesc = String(data.subTask ?? '').trim();
+  /** Task name (trimmed) -> the certified %. Two rows naming the same task
+   * keep the larger %: a report never certifies less than it already said. */
+  const pctByName = new Map<string, number>();
+  const cert = (rawName: unknown, rawPct: unknown): void => {
+    const name = String(rawName ?? '').trim();
+    if (name === '') return;
+    // A blank % is "not reported yet", not a 0 to stamp: certifying 0 on a
+    // task that a settled report already moved forward would roll it back.
+    if (rawPct === '' || rawPct === null || rawPct === undefined) return;
+    const pct = Number(rawPct);
+    if (!Number.isFinite(pct) || pct < 0) return;
+    const clamped = Math.min(100, Math.round(pct));
+    const key = name.toLowerCase();
+    pctByName.set(key, Math.max(pctByName.get(key) ?? 0, clamped));
+  };
+
+  const rows = Array.isArray(data.planTasks) ? (data.planTasks as Array<Record<string, unknown>>) : [];
+  let usedTable = false;
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const main = String(row.mainTask ?? '').trim();
+    const sub = String(row.subTask ?? '').trim();
+    // Quantity columns drive the %: with both on the row, the certified %
+    // converts as actual / estimated × 100 (capped at 100). The form does
+    // the same live; this is the approval-time authority so a report edited
+    // around the cap still certifies the converted number, not a stale one.
+    const est = Number(row.qtyEstimated);
+    const act = Number(row.qtyActual);
+    let pct: unknown = row.percentComplete;
+    if (Number.isFinite(est) && est > 0 && Number.isFinite(act)) {
+      pct = Math.min(100, Math.round((act / est) * 100));
+    }
+    if (main === '' && sub === '' && !Number.isFinite(Number(pct))) continue;
+    cert(main, pct);
+    cert(sub, pct);
+    if (main !== '' || sub !== '') usedTable = true;
+  }
+  // Legacy shape: one % complete for the report's picked main + sub tasks.
+  let legacyMain = '';
+  let legacySub = '';
+  if (!usedTable) {
+    legacyMain = String(data.planTask ?? '').trim();
+    legacySub = String(data.subTask ?? '').trim();
+    cert(data.planTask, data.percentComplete);
+    cert(data.subTask, data.percentComplete);
+  }
+
   logger.info(
     {
       ref: instance.entityId,
       projectId: instance.projectId ? String(instance.projectId) : '(none)',
-      percentCompleteRaw: data.percentComplete,
-      planTask: mainDesc,
-      subTask: subDesc,
+      planTaskRows: rows.length,
+      tasksCertified: [...pctByName.entries()].map(([n, p]) => `${n}=${p}%`),
     },
     'DSR progress sync: read DSR row',
   );
-
-  if (!Number.isFinite(pct) || !(pct >= 0)) {
-    logger.warn({ ref: instance.entityId, raw: data.percentComplete }, 'DSR progress sync: % complete missing or invalid');
-    return;
-  }
-  const clamped = Math.min(100, Math.round(pct));
-  const targets = new Set([mainDesc, subDesc].filter((s) => s !== ''));
-  if (targets.size === 0) {
-    logger.warn({ ref: instance.entityId }, 'DSR progress sync: no planTask / subTask picked');
+  if (pctByName.size === 0) {
+    logger.warn({ ref: instance.entityId }, 'DSR progress sync: no tasks to certify');
     return;
   }
 
-  // The task rows: every WBS row whose description names one of the picked
-  // tasks moves to the certified % and, once it is fully complete, its
-  // status word reads Completed like any settled row.
+  // The task rows: every WBS row whose description names a certified task
+  // moves to that task's % and, once it is fully complete, its status word
+  // reads Completed like any settled row. The planner mirrors its task
+  // names into the WBS register verbatim, so an exact $in on the names the
+  // report picked (the table's rows, or the legacy single-pick fields) finds
+  // the rows.
+  const taskNames = [
+    ...new Set(
+      rows
+        .flatMap((row) => [String(row.mainTask ?? '').trim(), String(row.subTask ?? '').trim()])
+        .concat(usedTable ? [] : [legacyMain, legacySub])
+        .filter((s) => s !== ''),
+    ),
+  ];
   const wbs = await DataRecord.find({
     typeKey: 'wbs_register',
     deletedAt: null,
     ...(instance.projectId ? { projectId: instance.projectId } : {}),
-    'data.description': { $in: [...targets] },
+    'data.description': { $in: taskNames },
   }).exec();
-  logger.info(
-    { ref: instance.entityId, targets: [...targets], wbsMatches: wbs.length, clamped },
-    'DSR progress sync: WBS rows matched',
-  );
+  const wbsMatches: Array<{ ref: string; pct: number }> = [];
   for (const row of wbs) {
+    const d = row.data as Record<string, unknown>;
+    const name = String(d.description ?? '').trim();
+    const pct = name !== '' ? pctByName.get(name.toLowerCase()) : undefined;
+    if (pct === undefined) continue;
     try {
-      const patch: Record<string, unknown> = { 'data.progress': clamped };
-      if (clamped >= 100) patch['data.status'] = 'Completed';
+      const patch: Record<string, unknown> = { 'data.progress': pct };
+      if (pct >= 100) patch['data.status'] = 'Completed';
       await DataRecord.updateOne(
         { _id: row._id },
         { $set: patch },
       ).exec();
+      wbsMatches.push({ ref: row.ref, pct });
     } catch (err) {
       logger.warn({ ref: row.ref, entity: 'wbs_register', err: String(err) }, 'DSR progress sync failed');
     }
   }
+  logger.info(
+    { ref: instance.entityId, wbsMatches },
+    'DSR progress sync: WBS rows matched',
+  );
 
   // The Gantt node: the freshest project_planner row's flat plan JSON. A
-  // node's name is its task's text, so the same description match finds it
-  // and stamps the pct. The write is the plan's own JSON, so the browser's
+  // node's name is its task's text, so the same name match finds it and
+  // stamps the pct. The write is the plan's own JSON, so the browser's
   // CPM engine recomputes the roll-up from it on the next open.
   try {
     const plans = await DataRecord.find({
@@ -1918,10 +1977,10 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
       const hit = new Set<number>();
       for (const n of nodes) {
         const nm = String(n.name ?? '').trim();
-        if (targets.has(nm) || [...targets].some((t) => t.toLowerCase() === nm.toLowerCase())) {
-          n.pct = clamped;
-          hit.add(n.id);
-        }
+        const pct = nm !== '' ? pctByName.get(nm.toLowerCase()) : undefined;
+        if (pct === undefined) continue;
+        n.pct = pct;
+        hit.add(n.id);
       }
       logger.info(
         { ref: instance.entityId, planNodesHit: hit.size, planNodeIds: [...hit] },

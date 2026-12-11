@@ -134,6 +134,27 @@ export interface IRecordField {
   /** CR-11: column keys for a table field. Ignored by every other type. */
   tableColumns?: string[];
 
+  /**
+   * Cell editors for a table field's rows, one spec per row key. A key
+   * without a spec gets a free-text cell. A 'select' cell is fed from a
+   * source: `optionsFrom` names the source. For the DSR plan-tasks table
+   * the source is the project planner's plan JSON — `level` picks the
+   * node tier (root = main task, child = sub task) and `parentCell`
+   * links a child cell to the sibling cell holding the picked root, so
+   * the sub-task list follows the main task of the same row.
+   */
+  tableColumnSpecs?: Array<{
+    key: string;
+    label?: string;
+    type: 'text' | 'select' | 'number' | 'percent';
+    optionsFrom?: string;
+    optionsFromScope?: string;
+    level?: 'root' | 'child';
+    parentCell?: string;
+    min?: number;
+    max?: number;
+  }>;
+
   /** Anchor JS regex pattern string for text fields. undefined = no pattern check. */
   pattern?: string;
 }
@@ -208,6 +229,10 @@ const fieldSchema = new Schema<IRecordField>(
 
     // CR-11: column names an inline table field expects on each row.
     tableColumns: { type: [String], default: [] },
+
+    // DSR plan-tasks table: per-column cell editor specs, stored as plain
+    // JSON (Mixed) so nested option-source keys survive the round-trip.
+    tableColumnSpecs: { type: [Schema.Types.Mixed], default: undefined },
   },
   { _id: false },
 );
