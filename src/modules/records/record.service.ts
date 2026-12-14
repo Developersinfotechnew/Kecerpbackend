@@ -1120,6 +1120,164 @@ export async function softDeleteRecord(record: IRecord, actor: Actor): Promise<v
   await record.save();
 }
 
+/**
+ * Inject a new task into the project's latest saved plan JSON. Used when an
+ * engineer picks "Others" in the DSR form to add a task on the fly — the new
+ * task lands in the plan and is mirrored to the WBS register on next save.
+ *
+ * `level` is 'root' | 'child' | 'grandchild' and tells us where in the tree
+ * to place the node:
+ *   - 'root'       → append a new root (phase)
+ *   - 'child'      → append as a child of the named root
+ *   - 'grandchild' → append as a child of the named child
+ *
+ * Returns the assigned task name (which may differ from the input when a
+ * duplicate already exists).
+ */
+export async function injectPlannerTask(
+  projectId: string,
+  name: string,
+  level: 'root' | 'child' | 'grandchild',
+  parentName: string | null,
+): Promise<{ name: string; id: number }> {
+  if (!name.trim()) throw errors.validation('Task name is required');
+
+  // Load the latest plan row for this project.
+  const plans = await DataRecord.find({
+    typeKey: 'project_planner',
+    projectId: new Types.ObjectId(projectId),
+    deletedAt: null,
+    isActive: true,
+  })
+    .sort({ updatedAt: -1 })
+    .limit(1)
+    .exec();
+
+  if (plans.length === 0) {
+    // No plan saved yet: nothing to inject into.
+    throw errors.validation(
+      'No saved plan found for this project. Save a plan in Planning & Tasks first.',
+    );
+  }
+
+  const plan = plans[0];
+  const planData = plan.data as Record<string, unknown>;
+  let planJson = String(planData.plan ?? '');
+  if (!planJson) {
+    throw errors.validation('The saved plan is empty. Re-import or create tasks in Planning & Tasks first.');
+  }
+
+  let nodes: Array<{ id: number; p: number | null; name: string }>;
+  try {
+    nodes = JSON.parse(planJson);
+  } catch {
+    throw errors.validation('The saved plan is corrupted and cannot be edited.');
+  }
+
+  const byId = new Map<number, (typeof nodes)[number]>();
+  for (const n of nodes) byId.set(n.id, n);
+
+  const roots = nodes.filter((n) => n.p === null || !byId.has(n.p));
+  const rootNames = roots.map((n) => String(n.name ?? '').trim());
+  const childSet = new Set<string>();
+  const childOf: Record<string, string> = {};
+  for (const n of nodes) {
+    const name = String(n.name ?? '').trim();
+    if (!name || n.p === null) continue;
+    const parent = byId.get(n.p);
+    const parentName = parent ? String(parent.name ?? '').trim() : '';
+    if (rootNames.includes(parentName)) {
+      childSet.add(name);
+      childOf[name] = parentName;
+    }
+  }
+
+  const trimmed = name.trim();
+
+  // Decide the actual parent and level for this task. The caller tells us
+  // the intended level, but we honour the actual tree so the task ends up
+  // in the right place even when the parent is missing.
+  let targetParentId: number | null = null;
+  let actualLevel: 'root' | 'child' | 'grandchild' = level;
+
+  if (level === 'root') {
+    // Append as a new root (phase). No parent.
+  } else if (level === 'child') {
+    const parentNode = nodes.find((n) => rootNames.includes(String(n.name ?? '').trim()) && String(n.name ?? '').trim() === (parentName ?? '').trim());
+    targetParentId = parentNode ? parentNode.id : null;
+  } else if (level === 'grandchild') {
+    const parentNode = nodes.find((n) => childSet.has(String(n.name ?? '').trim()) && String(n.name ?? '').trim() === (parentName ?? '').trim());
+    targetParentId = parentNode ? parentNode.id : null;
+    if (!targetParentId) {
+      // Fall back: place as a child if the named parent doesn't exist yet.
+      actualLevel = 'child';
+      targetParentId = null;
+    }
+  }
+
+  // Check for exact duplicate under the same parent.
+  const dup = nodes.find((n) => {
+    const nameMatch = String(n.name ?? '').trim() === trimmed;
+    if (!nameMatch) return false;
+    if (actualLevel === 'root') return n.p === null || !byId.has(n.p);
+    if (actualLevel === 'child') return n.p === targetParentId;
+    return n.p === targetParentId;
+  });
+  if (dup) {
+    return { name: trimmed, id: dup.id };
+  }
+
+  // Assign a fresh id higher than any existing one.
+  const maxId = nodes.reduce((m, n) => Math.max(m, n.id), 0);
+  const newNode = { id: maxId + 1, p: targetParentId, name: trimmed, dur: 1, pct: 0, pred: [], open: true, rem: '', as: '', ae: '', off: 0 };
+  nodes.push(newNode);
+
+  // Persist the updated plan JSON.
+  planData.plan = JSON.stringify(nodes);
+  plan.markModified('data');
+  await plan.save();
+
+  // Mirror the injected task into wbs_register so the Planning & Tasks Gantt
+  // chart (which reads from wbs_register, not the raw plan JSON) shows it
+  // without requiring a manual planner save.
+  try {
+    const byId = new Map<number, { id: number; p: number | null; name: string }>();
+    for (const n of nodes) byId.set(n.id, n);
+    const isPhase = newNode.p === null || !byId.has(newNode.p);
+    // Assign a simple sequential WBS code. The planner's own sync on next
+    // save will re-number everything from the engine result; we just need a
+    // stable code that won't clash.
+    const siblings = nodes.filter((n) => {
+      if (isPhase) return n.p === null || !byId.has(n.p);
+      const pn = newNode.p !== null ? byId.get(newNode.p) : null;
+      return n.p !== null && pn !== null && n.p === newNode.p;
+    });
+    const idx = siblings.indexOf(newNode);
+    const wbsCode = isPhase ? `WBS-T${idx + 1}` : `WBS-T${idx + 1}`;
+    await DataRecord.create({
+      typeKey: 'wbs_register',
+      projectId: new Types.ObjectId(projectId),
+      ref: '',
+      data: {
+        wbsCode,
+        description: trimmed,
+        level: isPhase ? 'Phase' : 'Task',
+        parentCode: isPhase ? '' : (byId.get(newNode.p)?.name ?? ''),
+        status: 'Baseline',
+        progress: 0,
+        source: 'planner',
+      },
+      isActive: true,
+    });
+  } catch {
+    // Best-effort: the plan already saved. A failed mirror means the Gantt
+    // won't show the new task until the next planner save, but the DSR
+    // dropdown picks it up because it reads the plan JSON directly.
+  }
+
+  return { name: trimmed, id: newNode.id };
+}
+
 function normaliseId(value: unknown): Types.ObjectId | null {
   if (value === null || value === undefined || value === '') return null;
   const s = String(value);

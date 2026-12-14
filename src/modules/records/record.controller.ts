@@ -12,6 +12,7 @@ import {
   getRecordOrFail,
   getTypeByIdOrFail,
   getTypeOrFail,
+  injectPlannerTask,
   listRecords,
   listTypes,
   softDeleteRecord,
@@ -400,6 +401,35 @@ export async function deleteRecordController(req: Request, res: Response): Promi
   });
 
   res.json({ ok: true, data: { id: String(record._id) } });
+}
+
+/**
+ * Inject a new task into the project's latest plan. Called from the DSR form
+ * when the engineer picks "Others" and submits a new task name. The new task
+ * is appended to the plan tree at the requested level (root / child /
+ * grandchild) and the updated plan JSON is saved back to the project_planner
+ * register. Gated on engineering:create.
+ */
+export async function injectPlannerTaskController(req: Request, res: Response): Promise<void> {
+  const projectId = String(req.body.projectId ?? '');
+  const name = String(req.body.name ?? '').trim();
+  const level = ['root', 'child', 'grandchild'].includes(req.body.level)
+    ? req.body.level
+    : 'child';
+  const parentName = req.body.parentName ? String(req.body.parentName).trim() : null;
+
+  if (!projectId) {
+    res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'projectId is required' } });
+    return;
+  }
+
+  // Gate: engineering create (same perm that writes the WBS register).
+  const type = await getTypeOrFail('wbs_register');
+  assertTypePerm(req, type, 'create');
+
+  const result = await injectPlannerTask(projectId, name, level, parentName);
+
+  res.json({ ok: true, data: result });
 }
 
 // ---------------------------------------------------------------------------

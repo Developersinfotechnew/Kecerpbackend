@@ -8,7 +8,7 @@ import { logger } from '../../core/logger/index.js';
 import { notify } from '../notifications/notification.service.js';
 import { User } from '../admin/user.model.js';
 import { Project } from '../project/project.model.js';
-import { DataRecord, Counter, type IRecord } from '../records/record.model.js';
+import { DataRecord, Counter, type IRecord, type IActor } from '../records/record.model.js';
 import { RecordType, type IRecordType } from '../records/record-type.model.js';
 import { syncPoFromGrn } from '../records/record.service.js';
 import type { Priority } from './approval-instance.model.js';
@@ -1911,7 +1911,9 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
   // reads Completed like any settled row. The planner mirrors its task
   // names into the WBS register verbatim, so an exact $in on the names the
   // report picked (the table's rows, or the legacy single-pick fields) finds
-  // the rows.
+  // the rows. Tasks that are not yet in the WBS are created as Activity rows
+  // so the DSR's "other task" entries land in Planning & Tasks immediately
+  // on approval, not silently dropped.
   const taskNames = [
     ...new Set(
       rows
@@ -1920,6 +1922,7 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
         .filter((s) => s !== ''),
     ),
   ];
+  const taskNameSet = new Set(taskNames.map((n) => n.toLowerCase()));
   const wbs = await DataRecord.find({
     typeKey: 'wbs_register',
     deletedAt: null,
@@ -1927,11 +1930,13 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
     'data.description': { $in: taskNames },
   }).exec();
   const wbsMatches: Array<{ ref: string; pct: number }> = [];
+  const matchedNames = new Set<string>();
   for (const row of wbs) {
     const d = row.data as Record<string, unknown>;
     const name = String(d.description ?? '').trim();
-    const pct = name !== '' ? pctByName.get(name.toLowerCase()) : undefined;
-    if (pct === undefined) continue;
+    const key = name.toLowerCase();
+    if (name !== '') matchedNames.add(key);
+    const pct = pctByName.get(key) ?? 0;
     try {
       const patch: Record<string, unknown> = { 'data.progress': pct };
       if (pct >= 100) patch['data.status'] = 'Completed';
@@ -1944,15 +1949,74 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
       logger.warn({ ref: row.ref, entity: 'wbs_register', err: String(err) }, 'DSR progress sync failed');
     }
   }
+  const unmatchedTasks = taskNames.filter((n) => !matchedNames.has(n.toLowerCase()));
+  if (unmatchedTasks.length > 0 && instance.projectId) {
+    try {
+      const existingWbs = await DataRecord.find({
+        typeKey: 'wbs_register',
+        deletedAt: null,
+        projectId: instance.projectId,
+      })
+        .select('data.wbsCode')
+        .exec();
+      let maxNum = 0;
+      for (const r of existingWbs) {
+        const code = String(r.data?.wbsCode ?? '');
+        const m = code.match(/WBS-(\d+)/);
+        if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+      }
+      // Resolve the requester's name for the actor fields on the new rows.
+      const requesterUser = await User.findById(instance.requestedBy)
+        .select('name email')
+        .exec();
+      const actorObj: IActor = {
+        id: String(instance.requestedBy ?? ''),
+        email: requesterUser?.email ?? '',
+        name: requesterUser?.name ?? '',
+      };
+      const newRows = unmatchedTasks.map((name, i) => {
+        const num = maxNum + 1 + i;
+        const wbsCode = `WBS-${String(num).padStart(2, '0')}`;
+        const pct = pctByName.get(name.toLowerCase()) ?? 0;
+        return {
+          typeKey: 'wbs_register' as const,
+          ref: wbsCode,
+          projectId: instance.projectId,
+          clientId: null,
+          data: {
+            wbsCode,
+            description: name,
+            level: 'Activity',
+            status: pct >= 100 ? 'Completed' : 'Baseline',
+            progress: pct,
+            source: 'dsr_sync',
+          },
+          createdBy: actorObj,
+          updatedBy: actorObj,
+          isActive: true,
+          deletedAt: null,
+        };
+      });
+      await DataRecord.create(newRows).exec();
+      logger.info(
+        { ref: instance.entityId, newRows: newRows.length, refs: newRows.map((r) => r.ref) },
+        'DSR progress sync: created WBS rows for unmatched tasks',
+      );
+    } catch (err) {
+      logger.warn({ ref: instance.entityId, err: String(err) }, 'DSR progress sync: WBS row creation failed');
+    }
+  }
   logger.info(
-    { ref: instance.entityId, wbsMatches },
-    'DSR progress sync: WBS rows matched',
+    { ref: instance.entityId, wbsMatches, unmatchedTasks },
+    'DSR progress sync: WBS rows processed',
   );
 
   // The Gantt node: the freshest project_planner row's flat plan JSON. A
   // node's name is its task's text, so the same name match finds it and
   // stamps the pct. The write is the plan's own JSON, so the browser's
-  // CPM engine recomputes the roll-up from it on the next open.
+  // CPM engine recomputes the roll-up from it on the next open. Unmatched
+  // tasks (not in the plan JSON either) are appended as leaf nodes so the
+  // Gantt reflects the new activities too.
   try {
     const plans = await DataRecord.find({
       typeKey: 'project_planner',
@@ -1977,21 +2041,28 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
     if (planDoc && plan) {
       const nodes: Array<{ id: number; p: number | null; name: string; pct: number }> = JSON.parse(plan);
       const hit = new Set<number>();
+      const matchedPlanNames = new Set<string>();
       for (const n of nodes) {
         const nm = String(n.name ?? '').trim();
+        if (nm !== '') matchedPlanNames.add(nm.toLowerCase());
         const pct = nm !== '' ? pctByName.get(nm.toLowerCase()) : undefined;
         if (pct === undefined) continue;
         n.pct = pct;
         hit.add(n.id);
       }
+      // Append unmatched tasks from the DSR as new leaf nodes so they
+      // appear in the Gantt on the next open.
+      const unmatchedForPlanner = taskNames.filter((n) => !matchedPlanNames.has(n.toLowerCase()));
+      let nextId = nodes.length > 0 ? Math.max(...nodes.map((n) => n.id)) + 1 : 1;
+      for (const name of unmatchedForPlanner) {
+        const pct = pctByName.get(name.toLowerCase()) ?? 0;
+        nodes.push({ id: nextId++, name, p, pct });
+      }
       logger.info(
-        { ref: instance.entityId, planNodesHit: hit.size, planNodeIds: [...hit] },
-        'DSR progress sync: planner nodes matched',
+        { ref: instance.entityId, planNodesHit: hit.size, planNodeIds: [...hit], planNodesAdded: unmatchedForPlanner.length },
+        'DSR progress sync: planner nodes processed',
       );
-      if (hit.size > 0) {
-        // planDoc.data is a Mongoose subdocument; assigning a new plain
-        // object does not mark the field dirty, so save() silently no-ops.
-        // set() + markModified() forces Mongoose to persist the new plan.
+      if (hit.size > 0 || unmatchedForPlanner.length > 0) {
         planDoc.set('data.plan', JSON.stringify(nodes));
         planDoc.markModified('data');
         await planDoc.save();

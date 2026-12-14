@@ -19,6 +19,7 @@ import {
   fieldVocabularyController,
   getRecordController,
   getTypeController,
+  injectPlannerTaskController,
   listRecordsController,
   listTypesController,
   updateRecordController,
@@ -222,3 +223,14 @@ recordRouter.post('/:key/bulk', asyncHandler(createRecordsBulkController));
 recordRouter.post('/:key', asyncHandler(createRecordController));
 recordRouter.patch('/:key/:id', asyncHandler(updateRecordController));
 recordRouter.delete('/:key/:id', asyncHandler(deleteRecordController));
+
+/**
+ * Inject a new task into the project's saved plan. Called from the DSR /
+ * Purchase Requirement forms when the engineer picks "Others" in the task
+ * dropdown and submits a name that does not yet exist in the plan.
+ */
+recordRouter.post(
+  '/project_planner/inject-task',
+  requirePerm('engineering:create'),
+  asyncHandler(injectPlannerTaskController),
+);

@@ -16,6 +16,7 @@ import {
   matrixController,
   updateChainController,
 } from './workflow-admin.controller.js';
+import { syncDsrProgress } from './workflow.service.js';
 
 export const workflowRouter = Router();
 
@@ -363,6 +364,49 @@ workflowRouter.get(
     }
 
     res.json({ ok: true, data: state });
+  }),
+);
+
+/**
+ * Manually re-trigger DSR → Planning sync for an approved DSR whose sync
+ * previously failed (e.g. storage quota full at approval time).
+ */
+workflowRouter.post(
+  '/dsr-entries/:ref/sync-planning',
+  requirePerm('workflow:create'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const ref = String(req.params.ref ?? '');
+    if (!ref) {
+      res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'ref is required' } });
+      return;
+    }
+
+    const dsr = await DataRecord.findOne({ typeKey: 'dsr_entries', ref, deletedAt: null }).exec();
+    if (!dsr) {
+      res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'DSR not found' } });
+      return;
+    }
+
+    // Find the approval instance to get projectId and requestedBy.
+    const instance = await ApprovalInstance.findOne({ entity: 'dsr_entries', entityId: ref, deletedAt: null })
+      .sort({ createdAt: -1 })
+      .exec();
+    if (!instance) {
+      res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'No approval instance found for this DSR' } });
+      return;
+    }
+
+    await syncDsrProgress({
+      entity: 'dsr_entries',
+      entityId: ref,
+      projectId: instance.projectId,
+      requestedBy: instance.requestedBy,
+    });
+
+    res.json({ ok: true, message: 'DSR progress synced to planning' });
   }),
 );
 
