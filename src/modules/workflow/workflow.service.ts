@@ -1997,7 +1997,8 @@ export async function syncDsrProgress(instance: { entity: string; entityId: stri
       for (const r of existingWbs) {
         const code = String(r.data?.wbsCode ?? '');
         const m = code.match(/WBS-(\d+)/);
-        if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+        const numStr = m?.[1];
+        if (numStr !== undefined) maxNum = Math.max(maxNum, parseInt(numStr, 10));
       }
       // Resolve the requester's name for the actor fields on the new rows.
       const requesterUser = await User.findById(instance.requestedBy)
@@ -2031,7 +2032,7 @@ export async function syncDsrProgress(instance: { entity: string; entityId: stri
           deletedAt: null,
         };
       });
-      await DataRecord.create(newRows).exec();
+      await DataRecord.create(newRows);
       logger.info(
         { ref: instance.entityId, newRows: newRows.length, refs: newRows.map((r) => r.ref) },
         'DSR progress sync: created WBS rows for unmatched tasks',

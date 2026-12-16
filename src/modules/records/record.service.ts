@@ -1161,6 +1161,7 @@ export async function injectPlannerTask(
   }
 
   const plan = plans[0];
+  if (!plan) throw errors.validation('No saved plan found for this project. Save a plan in Planning & Tasks first.');
   const planData = plan.data as Record<string, unknown>;
   let planJson = String(planData.plan ?? '');
   if (!planJson) {
@@ -1262,7 +1263,7 @@ export async function injectPlannerTask(
         wbsCode,
         description: trimmed,
         level: isPhase ? 'Phase' : 'Task',
-        parentCode: isPhase ? '' : (byId.get(newNode.p)?.name ?? ''),
+        parentCode: isPhase ? '' : (newNode.p !== null ? byId.get(newNode.p)?.name ?? '' : ''),
         status: 'Baseline',
         progress: 0,
         source: 'planner',
