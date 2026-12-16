@@ -1287,6 +1287,28 @@ export async function recordApprovalState(
             file: { url: f.url, name: f.name || 'Document', mimetype: f.mimetype || 'application/octet-stream' },
           };
         }
+        // A table field (e.g. the DSR plan-task list) is an array of objects.
+        // String(v) would leak "[object Object]" per row — render the readable
+        // "main / sub / activity (x%)" lines instead so the approval screen
+        // shows what the report actually reported.
+        if (Array.isArray(v)) {
+          const lines = v
+            .map((item) => {
+              if (item && typeof item === 'object') {
+                const r = item as Record<string, unknown>;
+                const name = [String(r.mainTask ?? ''), String(r.subTask ?? ''), String(r.activity ?? '')]
+                  .map((s) => s.trim())
+                  .filter((s) => s !== '')
+                  .join(' / ');
+                if (name === '') return JSON.stringify(item);
+                const pct = String(r.percentComplete ?? r.pct ?? '').trim();
+                return pct !== '' ? `${name} (${pct}%)` : name;
+              }
+              return String(item);
+            })
+            .filter((s) => s !== '');
+          return { label, value: lines.join('\n') };
+        }
         return { label, value: v === null || v === undefined ? '' : String(v) };
       })
       .filter((f) => f.value !== ''),
@@ -1832,7 +1854,7 @@ export async function cancel(instanceId: string, actorRole: string): Promise<voi
  * approval that just closed — a progress sync is a data nicety, not the
  * decision.
  */
-async function syncDsrProgress(instance: { entity: string; entityId: string; projectId?: unknown }): Promise<void> {
+export async function syncDsrProgress(instance: { entity: string; entityId: string; projectId?: unknown; requestedBy?: unknown }): Promise<void> {
   if (instance.entity !== 'dsr_entries') return;
   const dsr = await DataRecord.findOne(
     { typeKey: 'dsr_entries', ref: instance.entityId, deletedAt: null },
@@ -1923,6 +1945,18 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
     ),
   ];
   const taskNameSet = new Set(taskNames.map((n) => n.toLowerCase()));
+  /** Sub task / activity -> its main task: new planner nodes append under the
+   * main task so the Gantt tree shape is kept, not a flat pile of roots. */
+  const taskParents = new Map<string, string>();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const main = String(row.mainTask ?? '').trim();
+    const sub = String(row.subTask ?? '').trim();
+    const act = String(row.activity ?? '').trim();
+    if (sub !== '' && main !== '') taskParents.set(sub.toLowerCase(), main.toLowerCase());
+    if (act !== '' && main !== '') taskParents.set(act.toLowerCase(), main.toLowerCase());
+  }
+  if (!usedTable && legacySub !== '' && legacyMain !== '') taskParents.set(legacySub.toLowerCase(), legacyMain.toLowerCase());
   const wbs = await DataRecord.find({
     typeKey: 'wbs_register',
     deletedAt: null,
@@ -2039,7 +2073,7 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
       'DSR progress sync: read planner row',
     );
     if (planDoc && plan) {
-      const nodes: Array<{ id: number; p: number | null; name: string; pct: number }> = JSON.parse(plan);
+      const nodes: Array<{ id: number; p: number | null; name: string; dur?: number; pct: number; pred?: number[]; open?: boolean }> = JSON.parse(plan);
       const hit = new Set<number>();
       const matchedPlanNames = new Set<string>();
       for (const n of nodes) {
@@ -2051,12 +2085,20 @@ async function syncDsrProgress(instance: { entity: string; entityId: string; pro
         hit.add(n.id);
       }
       // Append unmatched tasks from the DSR as new leaf nodes so they
-      // appear in the Gantt on the next open.
+      // appear in the Gantt on the next open. Each lands under its main task
+      // when that main task is already in the plan (or was just appended, so
+      // the sub task nests under it); otherwise it is a new root.
+      const idByName = new Map<string, number>(nodes.map((n) => [String(n.name ?? '').trim().toLowerCase(), n.id]));
       const unmatchedForPlanner = taskNames.filter((n) => !matchedPlanNames.has(n.toLowerCase()));
       let nextId = nodes.length > 0 ? Math.max(...nodes.map((n) => n.id)) + 1 : 1;
       for (const name of unmatchedForPlanner) {
         const pct = pctByName.get(name.toLowerCase()) ?? 0;
-        nodes.push({ id: nextId++, name, p, pct });
+        const key = name.toLowerCase();
+        const parentKey = taskParents.get(key);
+        const parentId = parentKey !== undefined ? idByName.get(parentKey) ?? null : null;
+        const newId = nextId++;
+        idByName.set(key, newId);
+        nodes.push({ id: newId, p: parentId ?? null, name, dur: 1, pct, pred: [], open: false });
       }
       logger.info(
         { ref: instance.entityId, planNodesHit: hit.size, planNodeIds: [...hit], planNodesAdded: unmatchedForPlanner.length },

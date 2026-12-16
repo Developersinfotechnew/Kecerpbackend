@@ -551,6 +551,21 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 202,
   },
   {
+    // Client's "BOQ Indent Desk" comparative statement: the two-stage
+    // comparison of an RFQ's quotations — technical evaluation and
+    // clearance first, then commercial comparison on landed price, with
+    // the awards that feed the PO module.
+    suite: 'epc',
+    group: 'Commercial',
+    path: '/epc/comparative',
+    label: 'Comparative statement',
+    icon: 'check',
+    description: 'Technical evaluation, clearance and commercial comparison of RFQ quotations; awards feed the PO module.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    sortOrder: 203,
+  },
+  {
     suite: 'epc',
     group: 'Commercial',
     path: '/epc/procure',

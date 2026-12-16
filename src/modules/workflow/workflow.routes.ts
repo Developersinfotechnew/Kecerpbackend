@@ -406,7 +406,7 @@ workflowRouter.post(
       requestedBy: instance.requestedBy,
     });
 
-    res.json({ ok: true, message: 'DSR progress synced to planning' });
+    res.json({ ok: true, data: { message: 'DSR progress synced to planning' } });
   }),
 );
 

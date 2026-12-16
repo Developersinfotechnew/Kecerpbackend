@@ -102,6 +102,12 @@ export async function createProjectFromOnboarding(params: {
       return null;
     }
 
+    // Requirement: the project start date comes from the baseline start
+    // decided at onboarding, not left null for a planner to guess later.
+    // Both the contract start (startDate, what the planner anchors to) and
+    // the schedule baseline carry it.
+    const baselineStart = String(d.baselineStart ?? '').trim() || null;
+
     const master = await createProjectWithStages(
       {
         name,
@@ -115,7 +121,8 @@ export async function createProjectFromOnboarding(params: {
         // not just the service lines a client selected. It flows onto the
         // auto-created project so a planner sees what was bought.
         scope: String(d.scopeOfWork ?? '').trim(),
-        startDate: null,
+        startDate: baselineStart,
+        baselineStart,
         endDate: null,
         enabledStages,
       },

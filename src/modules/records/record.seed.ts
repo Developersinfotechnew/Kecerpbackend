@@ -353,7 +353,7 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         sortOrder: 20,
       }),
       f('unit', 'Unit', 'select', {
-        options: ['MT', 'Set', 'No', 'Cum', 'Sq m', 'Ltr', 'Km', 'Hour'],
+        options: ['MT', 'Set', 'No', 'Cum', 'Sq m', 'Ltr', 'Km', 'Hour', 'Kg', 'Rmt'],
         required: true,
         listColumn: true,
         sortOrder: 30,
@@ -692,6 +692,41 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: false,
         sortOrder: 90,
       }),
+      // The client's BOQ Indent Desk invites suppliers on the RFQ itself and
+      // records their quote terms; the comparative statement builds its grid
+      // and the commercial ranking from these rows.
+      f('suppliers', 'Suppliers invited', 'table', {
+        tableColumns: ['s', 'contact', 'phone'],
+        listColumn: false,
+        sortOrder: 91,
+      }),
+      f('supTerms', 'Supplier terms', 'table', {
+        // Per-supplier quotation terms: { s, pay, days, valid, gst, freight }.
+        tableColumns: ['s', 'pay', 'days', 'valid', 'gst', 'freight'],
+        listColumn: false,
+        sortOrder: 92,
+      }),
+      // Head fields the desk's New RFQ dialog carries: the print sheet shows
+      // date, delivery site, subject and the terms printed on the RFQ.
+      // Plain text, dd-mm-yyyy: the desk shows and stores the date as the
+      // operator typed it. No ISO conversion anywhere — it prints as-is.
+      f('rfqDate', 'Date', 'text', {
+        listColumn: false,
+        sortOrder: 93,
+      }),
+      f('deliverySite', 'Delivery site', 'text', {
+        listColumn: false,
+        sortOrder: 94,
+      }),
+      f('subject', 'Subject', 'text', {
+        listColumn: false,
+        sortOrder: 95,
+      }),
+      f('rfqTerms', 'Terms printed on the RFQ', 'textarea', {
+        defaultValue: 'Rates inclusive of delivery at site. GST extra as applicable. Quotation valid for 30 days.',
+        listColumn: false,
+        sortOrder: 96,
+      }),
     ],
   },
   {
@@ -749,6 +784,103 @@ f('serviceLine', 'Service line', 'select', {
         options: ['In progress', 'Technical cleared', 'Commercial cleared', 'Vendor recommended', 'Approved for PO', 'Rejected'],
         required: true, defaultValue: 'In progress', align: 'right', listColumn: true, sortOrder: 90,
       }),
+    ],
+  },
+
+  {
+    // Client's "BOQ Indent Desk" comparative statement: one row per RFQ.
+    // Technical evaluation runs first — marks against weighted criteria, a
+    // recorded decision per supplier, then a named clearance. Only a cleared
+    // evaluation releases the commercial comparison, and only qualified
+    // suppliers are compared on landed price. The screen is
+    // frontend/src/app/(dashboard)/epc/comparative/page.tsx; the maths live
+    // in frontend/src/lib/comparative.ts.
+    key: 'comparative_statements',
+    label: 'Comparative statement',
+    description:
+      'Two-stage comparison of the quotations on an RFQ: weighted technical evaluation with a named clearance, then commercial comparison of the qualified suppliers on landed price. Awards feed the PO module.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'check',
+    refPrefix: 'CST',
+    titleField: 'rfqNo',
+    fields: [
+      f('rfqRef', 'RFQ reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('rfqNo', 'RFQ no', 'text', { required: true, listColumn: true, sortOrder: 11 }),
+      f('subject', 'Subject', 'text', { listColumn: false, sortOrder: 12 }),
+      f('cutoff', 'Qualifying score (%)', 'number', {
+        defaultValue: '60',
+        align: 'right',
+        listColumn: false,
+        sortOrder: 20,
+      }),
+      f('criteria', 'Evaluation criteria', 'table', {
+        // One row per criterion: { id, name, max, min, must } — a weighted
+        // score with a mandatory floor. The screen ships a seven-criterion
+        // default; the operator edits before the evaluation is cleared.
+        tableColumns: ['id', 'name', 'max', 'min', 'must'],
+        listColumn: false,
+        sortOrder: 21,
+      }),
+      f('marks', 'Technical marks', 'table', {
+        // Flat supplier × criterion marks: { s, c, v } — one row per
+        // (supplier, criterion) pair that carries marks.
+        tableColumns: ['s', 'c', 'v'],
+        listColumn: false,
+        sortOrder: 22,
+      }),
+      f('decision', 'Supplier decisions', 'table', {
+        // { supplier, decision, remark }; decision is 'Qualified' or
+        // 'Disqualified'; a remark is required where the decision departs
+        // from the recommended result.
+        tableColumns: ['supplier', 'decision', 'remark'],
+        listColumn: false,
+        sortOrder: 23,
+      }),
+      f('terms', 'Commercial terms', 'table', {
+        // Per-supplier quote terms: { s, gst, freight } — the GST % and
+        // freight / other charges that roll the basic total to the landed one.
+        tableColumns: ['s', 'gst', 'freight'],
+        listColumn: false,
+        sortOrder: 24,
+      }),
+      f('cleared', 'Technical clearance', 'boolean', { listColumn: false, sortOrder: 30 }),
+      f('clearedBy', 'Cleared by', 'text', { listColumn: true, sortOrder: 31 }),
+      f('clearedOn', 'Cleared on', 'date', { listColumn: false, sortOrder: 32 }),
+      f('clearanceRemark', 'Clearance remarks', 'textarea', { listColumn: false, sortOrder: 33 }),
+      f('status', 'Status', 'status', {
+        options: ['In progress', 'Cleared', 'Awarded'],
+        required: true, defaultValue: 'In progress', align: 'right', listColumn: true, sortOrder: 40,
+      }),
+    ],
+  },
+  {
+    // Award lines: one row per item awarded from a comparative statement.
+    // The vendor and the rate here are what the PO module inherits — the
+    // "move to the PO module faster" handoff: the screen's "Create POs"
+    // button writes a purchase_orders row per award line with the supplier
+    // and awarded rate already in place.
+    key: 'award_lines',
+    label: 'Award lines',
+    description:
+      'Item awards from a comparative statement: the awarded vendor, rate and amount per BOQ line. Feeds the PO module.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'check',
+    refPrefix: 'AWD',
+    titleField: 'boqRef',
+    fields: [
+      f('rfqRef', 'RFQ reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('rfqNo', 'RFQ no', 'text', { listColumn: true, sortOrder: 11 }),
+      f('boqRef', 'BOQ reference', 'text', { required: true, listColumn: true, sortOrder: 12 }),
+      f('item', 'Item description', 'text', { listColumn: true, sortOrder: 13 }),
+      f('qty', 'Qty', 'number', { align: 'right', listColumn: true, sortOrder: 14 }),
+      f('vendor', 'Awarded to', 'text', { required: true, listColumn: true, sortOrder: 15 }),
+      f('awardedRate', 'Awarded rate (₹)', 'currency', { align: 'right', listColumn: true, sortOrder: 16 }),
+      f('amount', 'Awarded amount (₹)', 'currency', { align: 'right', listColumn: true, sortOrder: 17 }),
+      f('rank', 'Rank', 'text', { listColumn: false, sortOrder: 18 }),
+      f('poRef', 'PO reference', 'text', { listColumn: false, sortOrder: 19 }),
+      f('remarks', 'Remarks', 'text', { listColumn: false, sortOrder: 20 }),
     ],
   },
 
@@ -2605,6 +2737,10 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: false,
         sortOrder: 85,
       }),
+      // Requirement: the project start date comes from the baseline start
+      // decided at onboarding. The auto-create reads this field and puts it
+      // on the new project's startDate, which the planner anchors to.
+      f('baselineStart', 'Onboarding start', 'date', { listColumn: false, sortOrder: 87 }),
       f('onboardingPayment', 'Onboarding payment received', 'boolean', {
         listColumn: true,
         sortOrder: 90,
