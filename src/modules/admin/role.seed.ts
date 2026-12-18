@@ -270,6 +270,28 @@ export const ROLES: RoleSeed[] = [
     ],
   },
   {
+    // CR-02: the Client Portal surface. A client representative logs in here
+    // and sees only the projects and data tied to their client account.
+    // Full access to their own project updates, site gallery, and any approvals
+    // shared with them.
+    name: 'client',
+    label: 'Client Representative',
+    description: 'Client portal: project updates, site gallery, approvals for own projects.',
+    projectScopeAll: false,
+    approvalLimit: 0,
+    permissions: [
+      'project:view',
+      'portal:view',
+      'portal:update',
+      'workflow:view',
+      'workflow:approve',
+      'clientapproval:view',
+      'clientapproval:update',
+      'notification:view',
+      'dms:view',
+    ],
+  },
+  {
     name: 'developer',
     label: 'Developer',
     description: 'Creates user accounts and approves logins. Reads every module. No write to business modules.',

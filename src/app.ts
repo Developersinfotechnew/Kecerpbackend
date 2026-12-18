@@ -27,6 +27,7 @@ import { recordRouter } from './modules/records/record.routes.js';
 import { uploadRouter } from './modules/uploads/upload.routes.js';
 import { projectRouter } from './modules/project/project.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
+import { clientPortalRouter } from './modules/client-portal/client-portal.controller.js';
 
 /**
  * Express application.
@@ -127,6 +128,7 @@ export function createApp(): express.Express {
   app.use('/api/records', recordRouter);
   app.use('/api/uploads', uploadRouter);
   app.use('/api/projects', projectRouter);
+  app.use('/api/client-portal', clientPortalRouter());
 
   app.get('/api', (_req, res) => {
     res.json({ ok: true, data: { name: 'kec-erp-api', version: '0.1.0' } });

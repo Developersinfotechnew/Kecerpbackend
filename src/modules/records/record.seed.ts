@@ -3937,6 +3937,126 @@ f('serviceLine', 'Service line', 'select', {
     ],
   },
 
+  {
+    key: 'crm_clients',
+    label: 'Clients',
+    description: 'Client master: company, sector, address, relationship owner, total revenue and active contracts. The anchor register for contacts, proposals, complaints and account plans.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'building',
+    refPrefix: 'CLT',
+    titleField: 'company',
+    fields: [
+      f('company', 'Company', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('sector', 'Sector', 'select', {
+        options: ['Power', 'Infrastructure', 'Oil & Gas', 'Mining', 'Renewables', 'Municipal', 'Defence', 'Other'],
+        defaultValue: 'Other', listColumn: true, sortOrder: 20,
+      }),
+      f('address', 'Address', 'textarea', { listColumn: false, sortOrder: 30 }),
+      f('city', 'City', 'text', { listColumn: true, sortOrder: 35 }),
+      f('state', 'State', 'text', { listColumn: true, sortOrder: 36 }),
+      f('website', 'Website', 'text', { listColumn: false, sortOrder: 40 }),
+      f('owner', 'Relationship owner', 'text', { listColumn: true, sortOrder: 50 }),
+      f('totalRevenue', 'Total revenue (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 60 }),
+      f('activeContracts', 'Active contracts', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 70 }),
+      f('notes', 'Notes', 'textarea', { listColumn: false, sortOrder: 80 }),
+      f('status', 'Status', 'status', {
+        options: ['Active', 'Prospect', 'Churned'],
+        required: true, defaultValue: 'Prospect', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_competitors',
+    label: 'Competitors',
+    description: 'Competitor master: sector, last bid against us, win/loss record and notes. Link from tenders to build a bid history for strategy sessions.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'users',
+    refPrefix: 'CMP',
+    titleField: 'name',
+    fields: [
+      f('name', 'Competitor', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('sector', 'Sector', 'select', {
+        options: ['Power', 'Infrastructure', 'Oil & Gas', 'Mining', 'Renewables', 'Municipal', 'Defence', 'Other'],
+        defaultValue: 'Other', listColumn: true, sortOrder: 20,
+      }),
+      f('lastBidAgainstUs', 'Last bid against us', 'text', { listColumn: true, sortOrder: 30 }),
+      f('winLoss', 'Win / Loss vs them', 'select', {
+        options: ['Won', 'Lost', 'Pending', 'Tied'],
+        defaultValue: 'Pending', listColumn: true, sortOrder: 40,
+      }),
+      f('bidsAgainst', 'Bids faced (no.)', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 50 }),
+      f('winsAgainst', 'Wins against them', 'number', { align: 'right', min: 0, listColumn: true, sortOrder: 60 }),
+      f('notes', 'Notes / strengths', 'textarea', { listColumn: false, sortOrder: 70 }),
+      f('status', 'Status', 'status', {
+        options: ['Active', 'Monitored', 'Inactive'],
+        required: true, defaultValue: 'Active', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_contacts',
+    label: 'Contacts',
+    description: 'Decision-makers and influencers at a client company. Linked to a client record; supports the org view for sales and the CEO.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'user',
+    refPrefix: 'CON',
+    titleField: 'name',
+    fields: [
+      f('name', 'Contact', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('client', 'Client', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('designation', 'Designation', 'text', { listColumn: true, sortOrder: 30 }),
+      f('department', 'Department', 'text', { listColumn: true, sortOrder: 40 }),
+      f('email', 'Email', 'text', { listColumn: true, sortOrder: 50 }),
+      f('phone', 'Phone', 'text', { listColumn: true, sortOrder: 60 }),
+      f('decisionMaker', 'Decision maker', 'select', {
+        options: ['Yes', 'No'],
+        defaultValue: 'No', align: 'right', listColumn: true, sortOrder: 70,
+      }),
+      f('influence', 'Influence', 'select', {
+        options: ['High', 'Medium', 'Low'],
+        defaultValue: 'Medium', align: 'right', listColumn: true, sortOrder: 80,
+      }),
+      f('notes', 'Notes', 'textarea', { listColumn: false, sortOrder: 90 }),
+      f('status', 'Status', 'status', {
+        options: ['Active', 'Inactive'],
+        required: true, defaultValue: 'Active', align: 'right', listColumn: true, sortOrder: 100,
+      }),
+    ],
+  },
+
+  {
+    key: 'crm_proposals',
+    label: 'Proposals',
+    description: 'Technical and commercial proposals against a deal or client: scope, approach, team, value and status. Precedes quotations.',
+    permissionModule: 'crm',
+    suite: 'backoffice',
+    icon: 'file-text',
+    refPrefix: 'PRP',
+    titleField: 'proposalNo',
+    fields: [
+      f('proposalNo', 'Proposal no.', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('title', 'Title', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('client', 'Client', 'text', { required: true, listColumn: true, sortOrder: 30 }),
+      f('dealRef', 'Deal (ref)', 'text', { listColumn: true, sortOrder: 40 }),
+      f('scope', 'Scope summary', 'textarea', { listColumn: false, sortOrder: 50 }),
+      f('approach', 'Approach / methodology', 'textarea', { listColumn: false, sortOrder: 60 }),
+      f('team', 'Proposed team', 'text', { listColumn: false, sortOrder: 70 }),
+      f('value', 'Value (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 80 }),
+      f('submittedOn', 'Submitted on', 'date', { listColumn: true, sortOrder: 90 }),
+      f('validityDays', 'Validity (days)', 'number', { align: 'right', min: 0, listColumn: false, sortOrder: 100 }),
+      f('clientResponse', 'Client response', 'text', { listColumn: false, sortOrder: 110 }),
+      f('status', 'Status', 'status', {
+        options: ['Draft', 'Sent', 'Under review', 'Accepted', 'Rejected', 'Withdrawn'],
+        required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 120,
+      }),
+    ],
+  },
+
 
   {
     // CR-25: a post-onboarding change to a project's service lines.
