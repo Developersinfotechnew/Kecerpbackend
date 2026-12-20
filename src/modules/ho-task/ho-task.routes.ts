@@ -334,7 +334,7 @@ hoTaskRouter.patch(
     if (doc.status === 'completed' && isAssignee && String(doc.assignedById) !== user.id) {
       await Notification.create({
         userId: doc.assignedById,
-        actorId: user._id,
+        actorId: user.id,
         actorEmail: user.email,
         actorName: user.name,
         action: 'completed',
