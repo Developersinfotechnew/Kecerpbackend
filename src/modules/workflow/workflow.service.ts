@@ -1271,6 +1271,9 @@ export async function recordApprovalState(
     fields: (record?.data ? Object.entries(record.data) : [])
       .map(([k, v]) => {
         const label = fieldDefs.find((f) => f.key === k)?.label ?? k;
+        // Skip empty strings but keep empty tables and arrays so approvers
+        // can see the structure even when no documents have been uploaded yet.
+        if (v === '' || v === null || v === undefined) return null;
         // A file field stores a descriptor, not text. Carry the descriptor
         // through so the approval screens can render or download the
         // document; a String(v) here would leak "[object Object]".
@@ -1288,30 +1291,52 @@ export async function recordApprovalState(
           };
         }
         // A table field (e.g. the DSR plan-task list) is an array of objects.
-        // String(v) would leak "[object Object]" per row — render the readable
-        // "main / sub / activity (x%)" lines instead so the approval screen
-        // shows what the report actually reported.
+        // It may arrive as a JSON string from the legacy store, so attempt
+        // to parse it before falling back to a string representation.
+        let rows: unknown[] = [];
         if (Array.isArray(v)) {
-          const lines = v
+          rows = v;
+        } else if (typeof v === 'string') {
+          try {
+            const parsed = JSON.parse(v);
+            rows = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+          } catch { rows = []; }
+        }
+        if (rows.length > 0 && rows[0] && typeof rows[0] === 'object') {
+          const lines = rows
             .map((item) => {
-              if (item && typeof item === 'object') {
-                const r = item as Record<string, unknown>;
-                const name = [String(r.mainTask ?? ''), String(r.subTask ?? ''), String(r.activity ?? '')]
-                  .map((s) => s.trim())
-                  .filter((s) => s !== '')
-                  .join(' / ');
-                if (name === '') return JSON.stringify(item);
-                const pct = String(r.percentComplete ?? r.pct ?? '').trim();
-                return pct !== '' ? `${name} (${pct}%)` : name;
+              const r = item as Record<string, unknown>;
+              const name = [String(r.mainTask ?? r.task ?? ''), String(r.subTask ?? ''), String(r.activity ?? '')]
+                .map((s) => s.trim())
+                .filter((s) => s !== '')
+                .join(' / ');
+              if (name === '') return null;
+              const pct = String(r.percentComplete ?? r.pct ?? '').trim();
+              let line = pct !== '' ? `${name} (${pct}%)` : name;
+              const fileKeys = ['filesTask','filesSubTask','filesSubTaskL2','filesSubTaskL3','filesSubTaskL4','files'];
+              const fileParts: string[] = [];
+              for (const k of fileKeys) {
+                const fv = r[k];
+                if (Array.isArray(fv)) {
+                  for (const f of fv as Array<{ url?: string; name?: string }>) {
+                    if (f?.url) fileParts.push(f.url);
+                  }
+                }
               }
-              return String(item);
+              if (fileParts.length > 0) line += '\n📎 ' + fileParts.join(' | ');
+              return line;
             })
-            .filter((s) => s !== '');
+            .filter((s): s is string => s !== null);
           return { label, value: lines.join('\n') };
         }
         return { label, value: v === null || v === undefined ? '' : String(v) };
       })
-      .filter((f) => f.value !== ''),
+      .filter((f): f is { label: string; value: string } => {
+        if (!f) return false;
+        // Hide only truly empty strings; keep empty tables/arrays so approvers
+        // can see the planTasks structure even when no documents are uploaded yet.
+        return f.value !== '' && f.value !== null && f.value !== undefined;
+      }),
   };
   const steps = workflow
     ? await resolveSteps(workflow.steps, instance.amount, instance.projectId)

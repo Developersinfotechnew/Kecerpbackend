@@ -121,6 +121,21 @@ async function migrateDsrApprovedWord(): Promise<void> {
 }
 
 /**
+ * One-shot data migration: old POs created before the status word change
+ * carried 'Not started'. The spec says the PO draft word is 'Draft', so
+ * any PO still in 'Not started' is rewritten.
+ */
+async function migratePoStatusWords(): Promise<void> {
+  const res = await DataRecord.updateMany(
+    { typeKey: 'purchase_orders', 'data.status': 'Not started', deletedAt: null },
+    { $set: { 'data.status': 'Draft' } },
+  ).exec();
+  if (res.modifiedCount > 0) {
+    logger.info({ modified: res.modifiedCount }, 'PO status word migrated Not started -> Draft');
+  }
+}
+
+/**
  * One-shot data migration: the DSR and DCI registers used 'Submitted' and
  * 'Internal review' as their in-flight words. The unified status lifecycle is
  * WIP -> Requesting -> Approved / Rejected / Query raised / Returned, so any
@@ -204,6 +219,7 @@ export function syncCatalogues(): Promise<void> {
         ensureVendorSamples(),
         migrateDsrApprovedWord(),
         migrateDsrDciInFlightWords(),
+        migratePoStatusWords(),
       ]);
 
       try {

@@ -53,7 +53,7 @@ const clientSchema = new Schema<IClient>(
 
     services: {
       type: [String],
-      enum: ['backoffice', 'epc', 'pmc', 'eptp', 'om'],
+      enum: ['backoffice', 'client', 'epc', 'pmc', 'eptp', 'om'],
       default: [],
     },
 

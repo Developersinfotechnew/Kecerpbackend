@@ -12,6 +12,7 @@ import {
   HoTask,
   type HoTaskStatus,
 } from './ho-task.model.js';
+import { Notification } from '../notifications/notification.model.js';
 
 /**
  * Head Office Task Assign.
@@ -103,6 +104,42 @@ hoTaskRouter.get(
         role: u.roleName,
       })),
     });
+  }),
+);
+
+// ---- Per-assignee summary for the assigner's dashboard -----------------------
+// Returns one row per person the caller has assigned tasks to, plus overall
+// totals. Every count is live from the current task list.
+hoTaskRouter.get(
+  '/summary',
+  requirePerm('ho-task:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) throw errors.unauthenticated();
+
+    const tasks = await HoTask.find({ assignedById: user.id }).exec();
+    const byAssignee = new Map<string, { name: string; total: number; completed: number; pending: number; progressSum: number }>();
+    for (const t of tasks) {
+      const row = byAssignee.get(String(t.assigneeId)) ?? { name: t.assigneeName, total: 0, completed: 0, pending: 0, progressSum: 0 };
+      row.total += 1;
+      if (t.status === 'completed') row.completed += 1;
+      else row.pending += 1;
+      row.progressSum += t.progress ?? 0;
+      byAssignee.set(String(t.assigneeId), row);
+    }
+    const rows = Array.from(byAssignee.entries()).map(([id, r]) => ({
+      id,
+      name: r.name,
+      total: r.total,
+      completed: r.completed,
+      pending: r.pending,
+      completionPct: r.total ? Math.round((r.completed / r.total) * 100) : 0,
+      avgProgress: r.total ? Math.round(r.progressSum / r.total) : 0,
+    }));
+    const total = tasks.length;
+    const completed = tasks.filter((t) => t.status === 'completed').length;
+    const overallPct = total ? Math.round((completed / total) * 100) : 0;
+    res.json({ ok: true, data: { rows, total, completed, pending: total - completed, overallPct } });
   }),
 );
 
@@ -273,9 +310,12 @@ hoTaskRouter.patch(
       doc.progress = Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 0;
     }
     if (doc.status === 'completed') doc.progress = 100;
-    // Only the assigner (management) may point a task at another employee.
-    // The assignee's PATCH can never move the task off themselves.
-    if (body.assigneeId !== undefined && isAssigner && !isAssignee) {
+
+    // Either the assigner (management) or the current assignee may move the
+    // task to another employee. The assignee re-assigns to a subordinate in
+    // their team; the assigner keeps the original assignment power.
+    const canReassign = isAssigner || isAssignee;
+    if (body.assigneeId !== undefined && canReassign) {
       const target = await User.findById(body.assigneeId).exec();
       if (!target || target.deletedAt !== null || !target.isActive) {
         throw errors.validation('New assignee is not an active user account');
@@ -285,9 +325,25 @@ hoTaskRouter.patch(
       doc.assigneeEmail = target.email;
       doc.assigneeRole = target.roleName;
     }
+
     doc.updatedAtBy = user.name;
 
     await doc.save();
+
+    // Notify the assigner when the assignee completes the task.
+    if (doc.status === 'completed' && isAssignee && String(doc.assignedById) !== user.id) {
+      await Notification.create({
+        userId: doc.assignedById,
+        actorId: user._id,
+        actorEmail: user.email,
+        actorName: user.name,
+        action: 'completed',
+        entity: 'ho_task',
+        entityId: String(doc._id),
+        remark: `${user.name} completed task: ${doc.title}`,
+      });
+    }
+
     res.json({ ok: true, data: serialize(doc) });
   }),
 );

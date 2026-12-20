@@ -22,7 +22,7 @@ import { ProjectTeam } from '../modules/project/project-team.model.js';
  *   - "7.2 TPD"  -> the BIO CBG 7.2 Tpd plant
  */
 
-const KEEP_NAMES = ['4.8 TPD', '7.2 TPD'];
+const KEEP_NAMES = ['7.2 TPD'];
 
 const dryRun = !process.argv.includes('--execute');
 

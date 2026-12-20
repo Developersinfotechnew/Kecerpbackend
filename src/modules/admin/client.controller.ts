@@ -1,9 +1,15 @@
 import type { Request, Response } from 'express';
 import { Types } from 'mongoose';
 
+import bcrypt from 'bcryptjs';
+
+import { env } from '../../config/env.js';
 import { errors } from '../../core/errors/index.js';
 import { recordFromRequest } from './audit.service.js';
+import { Role } from './role.model.js';
+import { User } from './user.model.js';
 import { Client, type IClient } from './client.model.js';
+import { ProjectTeam } from '../project/project-team.model.js';
 
 /**
  * Client creation and update.
@@ -63,7 +69,7 @@ interface ClientBody {
   isActive?: boolean;
 }
 
-const SERVICES = ['backoffice', 'epc', 'pmc', 'eptp', 'om'] as const;
+const SERVICES = ['backoffice', 'client', 'epc', 'pmc', 'eptp', 'om'] as const;
 
 function assertServices(value: unknown): asserts value is IClient['services'] {
   if (!Array.isArray(value)) throw errors.validation('services must be a list');
@@ -214,4 +220,228 @@ function deriveCode(name: string): string {
 
   const head = (words[0] ?? name).toUpperCase();
   return head || `C-${Date.now().toString(36).toUpperCase()}`;
+}
+
+// ─── Client-user creation ───────────────────────────────────────────────────
+
+export interface ICreateClientUserInput {
+  clientId: string;
+  name: string;
+  email: string;
+  password: string;
+  projectIds?: string[];
+}
+
+/**
+ * Combined client + user creation.
+ *
+ * A developer creates a client, assigns it projects, and immediately creates a
+ * login for the client representative — all in one call. The new user gets
+ * role 'client', is pre-approved, and is linked to the new client.
+ */
+export interface ICreateClientWithUserInput {
+  clientName: string;
+  clientCode?: string;
+  clientPlant?: string;
+  clientServices?: IClient['services'];
+  userName: string;
+  userEmail: string;
+  userPassword: string;
+  projectIds?: string[];
+}
+
+export async function createClientWithUserController(req: Request, res: Response): Promise<void> {
+  const body = req.body as ICreateClientWithUserInput;
+
+  const clientName = String(body.clientName ?? '').trim();
+  const clientCode = String(body.clientCode ?? '').trim().toUpperCase();
+  const clientPlant = String(body.clientPlant ?? '').trim();
+  const userName = String(body.userName ?? '').trim();
+  const userEmail = String(body.userEmail ?? '').toLowerCase().trim();
+  const userPassword = String(body.userPassword ?? '');
+
+  if (!clientName || !userName || !userEmail || !userPassword) {
+    throw errors.validation('clientName, userName, userEmail and userPassword are required');
+  }
+
+  // --- create the client ---
+  const finalCode = clientCode || deriveCode(clientName);
+
+  const dupName = await Client.findOne({ name: clientName, deletedAt: null }).exec();
+  if (dupName) throw errors.conflict(`A client named "${clientName}" already exists`);
+
+  const dupCode = await Client.findOne({ code: finalCode, deletedAt: null }).exec();
+  if (dupCode) throw errors.conflict(`Client code already exists: ${finalCode}`);
+
+  assertServices(body.clientServices);
+
+  const client = await Client.create({
+    code: finalCode,
+    name: clientName,
+    plant: clientPlant,
+    services: body.clientServices ?? [],
+    contacts: [],
+    contactName: '',
+    contactEmail: '',
+    contactPhone: '',
+    externalRef: '',
+    isActive: true,
+  });
+
+  await recordFromRequest(req, {
+    action: 'client.create',
+    entity: 'Client',
+    entityId: String(client._id),
+    after: { name: client.name, code: client.code },
+  });
+
+  // --- create the user ---
+  const existing = await User.findOne({ email: userEmail, deletedAt: null }).exec();
+  if (existing) throw errors.conflict('A user with this email already exists', { email: userEmail });
+
+  const role = await Role.findOne({ name: 'client' }).exec();
+  if (!role) throw errors.internal('Client role not seeded. Run role seed first.');
+
+  const passwordHash = await bcrypt.hash(userPassword, env.bcryptRounds);
+
+  const projectIds = (body.projectIds ?? [])
+    .filter(Boolean)
+    .map((id) => new Types.ObjectId(String(id)));
+
+  const user = await User.create({
+    email: userEmail,
+    name: userName,
+    passwordHash,
+    roleId: role._id,
+    roleName: 'client',
+    permissions: [...role.permissions],
+    projectScopeAll: false,
+    projectIds,
+    clientIds: [new Types.ObjectId(client._id)],
+    phone: '',
+    isActive: true,
+    approvalStatus: 'approved',
+    approvalBy: null,
+    approvalAt: null,
+    rejectionReason: '',
+    moduleAccess: {},
+    services: ['client'],
+    failedLoginCount: 0,
+    lockedUntil: null,
+    lastLoginAt: null,
+    deletedAt: null,
+  });
+
+  await recordFromRequest(req, {
+    action: 'clientuser.create',
+    entity: 'User',
+    entityId: String(user._id),
+    after: { email: user.email, name: user.name, clientId: client.name },
+  });
+
+  // Add the user to each selected project's team as a client representative.
+  if (projectIds.length > 0) {
+    const teamRows = projectIds.map((pid) =>
+      ProjectTeam.create({
+        projectId: pid,
+        userId: user._id,
+        role: 'clientrepresentative',
+        addedBy: req.user!.id,
+      }),
+    );
+    await Promise.all(teamRows);
+  }
+
+  res.status(201).json({
+    ok: true,
+    data: {
+      client: { id: String(client._id), code: client.code, name: client.name, plant: client.plant },
+      user: {
+        id: String(user._id),
+        email: user.email,
+        name: user.name,
+        role: user.roleName,
+        clientId: String(client._id),
+        clientName: client.name,
+        projectIds: user.projectIds.map(String),
+        isActive: user.isActive,
+      },
+    },
+  });
+}
+
+export async function createClientUserController(req: Request, res: Response): Promise<void> {
+  const body = req.body as Partial<ICreateClientUserInput>;
+
+  const clientId = String(body.clientId ?? '').trim();
+  const name = String(body.name ?? '').trim();
+  const email = String(body.email ?? '').toLowerCase().trim();
+  const password = String(body.password ?? '');
+
+  if (!clientId || !name || !email || !password) {
+    throw errors.validation('clientId, name, email and password are required');
+  }
+  if (!Types.ObjectId.isValid(clientId)) {
+    throw errors.validation('Invalid clientId');
+  }
+
+  const client = await Client.findOne({ _id: clientId, deletedAt: null }).exec();
+  if (!client) throw errors.notFound('Client not found');
+
+  const existing = await User.findOne({ email, deletedAt: null }).exec();
+  if (existing) throw errors.conflict('A user with this email already exists', { email });
+
+  const role = await Role.findOne({ name: 'client' }).exec();
+  if (!role) throw errors.internal('Client role not seeded. Run role seed first.');
+
+  const passwordHash = await bcrypt.hash(password, env.bcryptRounds);
+
+  const projectIds = (body.projectIds ?? [])
+    .filter(Boolean)
+    .map((id) => new Types.ObjectId(String(id)));
+
+  const user = await User.create({
+    email,
+    name,
+    passwordHash,
+    roleId: role._id,
+    roleName: 'client',
+    permissions: [...role.permissions],
+    projectScopeAll: false,
+    projectIds,
+    clientIds: [new Types.ObjectId(clientId)],
+    phone: '',
+    isActive: true,
+    approvalStatus: 'approved',
+    approvalBy: null,
+    approvalAt: null,
+    rejectionReason: '',
+    moduleAccess: {},
+    services: [],
+    failedLoginCount: 0,
+    lockedUntil: null,
+    lastLoginAt: null,
+    deletedAt: null,
+  });
+
+  await recordFromRequest(req, {
+    action: 'clientuser.create',
+    entity: 'User',
+    entityId: String(user._id),
+    after: { email: user.email, name: user.name, clientId: client.name },
+  });
+
+  res.status(201).json({
+    ok: true,
+    data: {
+      id: String(user._id),
+      email: user.email,
+      name: user.name,
+      role: user.roleName,
+      clientId: String(client._id),
+      clientName: client.name,
+      projectIds: user.projectIds.map(String),
+      isActive: user.isActive,
+    },
+  });
 }

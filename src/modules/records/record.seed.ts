@@ -612,6 +612,12 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         listColumn: true,
         sortOrder: 20,
       }),
+      f('qty', 'Quantity', 'number', {
+        required: true,
+        align: 'right',
+        listColumn: true,
+        sortOrder: 21,
+      }),
       // CR-29: the service line that bought this item. EPC/Turnkey rows are KEC POs; PMC rows are the client's POs recorded for monitoring; EPTP and O&M drive their own lighter procurement modes.
 f('serviceLine', 'Service line', 'select', {
         options: ['EPC', 'PMC', 'EPTP', 'O&M'],
@@ -634,6 +640,26 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: true,
         sortOrder: 30,
       }),
+      f('paymentTerms', 'Payment terms', 'text', {
+        listColumn: false,
+        sortOrder: 31,
+      }),
+      f('gstPct', 'GST %', 'number', {
+        align: 'right',
+        listColumn: true,
+        sortOrder: 32,
+        defaultValue: '0',
+      }),
+      f('freight', 'Freight (₹)', 'currency', {
+        align: 'right',
+        listColumn: false,
+        sortOrder: 33,
+        defaultValue: '0',
+      }),
+      f('deliveryDate', 'Delivery date', 'date', {
+        listColumn: true,
+        sortOrder: 41,
+      }),
       f('promised', 'Promised', 'date', {
         listColumn: true,
         sortOrder: 40,
@@ -645,12 +671,9 @@ f('serviceLine', 'Service line', 'select', {
         sortOrder: 50,
       }),
       f('status', 'Status', 'status', {
-        // The approval words join the delivery words: the PO chain (matrix
-        // row 4) parks the row in Pending approval while it is with a
-        // reviewer, then flips it Approved / Rejected at the outcome.
-        options: ['Not started', 'Pending approval', 'Approved', 'Rejected', 'In production', 'Part received', 'On track', 'Delayed', 'Delivered', 'Closed'],
+        options: ['Draft', 'Pending approval', 'Approved', 'Rejected', 'In production', 'Part received', 'On track', 'Delayed', 'Delivered', 'Closed'],
         required: true,
-        defaultValue: 'Not started',
+        defaultValue: 'Draft',
         align: 'right',
         listColumn: true,
         sortOrder: 60,
@@ -658,6 +681,18 @@ f('serviceLine', 'Service line', 'select', {
       f('prRef', 'PR reference', 'text', {
         listColumn: false,
         sortOrder: 70,
+      }),
+      f('rfqRef', 'RFQ reference', 'text', {
+        listColumn: true,
+        sortOrder: 71,
+      }),
+      f('deliverySite', 'Delivery site', 'text', {
+        listColumn: true,
+        sortOrder: 72,
+      }),
+      f('terms', 'Terms and conditions', 'text', {
+        listColumn: false,
+        sortOrder: 73,
       }),
     ],
   },
@@ -1404,30 +1439,34 @@ f('serviceLine', 'Service line', 'select', {
     fields: [
       f('date', 'Date', 'date', { required: true, listColumn: true, sortOrder: 10 }),
       f('activity', 'Activity', 'text', { required: true, listColumn: true, sortOrder: 20 }),
-      // Client log: the DSR is also part of the activity/task plan. One
-      // DSR now carries a list of plan tasks — every main task the crew
-      // touched that day and, under each, the sub tasks — each row with
-      // its own % completion. When the report's chain is approved by the
-      // project engineer, each row's % certifies that task.
-      //
-      // The pickers read the project planner's plan, not the WBS register:
-      // the plan's roots are the main tasks and their direct children are
-      // the sub tasks, project by project. Each row of the table lists a
-      // main task, then the sub tasks under just that one.
-      f('planTasks', 'Plan tasks (main / sub task / activity, quantity, % complete)', 'table', {
+      // Client log: the DSR is also part of the activity/task plan. The task
+      // list supports unlimited depth — the first three columns are the
+      // Main / Sub / Activity chain (any level), and every row can carry its
+      // own file attachments and percent complete. When approved, each row's
+      // % certifies that task. The pickers read the project planner's plan,
+      // scoped to the DSR's project: every column follows the plan's
+      // parent→child links, so any depth works without hard-coding levels.
+      f('planTasks', 'Plan tasks (task, sub task, activity, qty, % complete, files)', 'table', {
         listColumn: true,
         sortOrder: 25,
-        tableColumns: ['mainTask', 'subTask', 'activity', 'qtyEstimated', 'qtyActual', 'percentComplete'],
+        tableColumns: ['task', 'filesTask', 'subTask', 'filesSubTask', 'subTaskL2', 'filesSubTaskL2', 'subTaskL3', 'filesSubTaskL3', 'subTaskL4', 'filesSubTaskL4', 'activity', 'files', 'qtyEstimated', 'qtyActual', 'percentComplete'],
         tableColumnSpecs: [
-          { key: 'mainTask', label: 'Main task', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', level: 'root' },
-          { key: 'subTask', label: 'Sub task', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', level: 'child', parentCell: 'mainTask' },
-          { key: 'activity', label: 'Activity', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', level: 'grandchild', parentCell: 'subTask' },
+          { key: 'task', label: 'Task', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: '' },
+          { key: 'subTask', label: 'Sub task L1', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'task' },
+          { key: 'subTaskL2', label: 'Sub task L2', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'subTask' },
+          { key: 'subTaskL3', label: 'Sub task L3', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'subTaskL2' },
+          { key: 'subTaskL4', label: 'Sub task L4', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'subTaskL3' },
+          { key: 'activity', label: 'Activity', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'subTaskL4' },
           { key: 'qtyEstimated', label: 'Qty estimated', type: 'number', min: 0 },
           { key: 'qtyActual', label: 'Qty actual', type: 'number', min: 0 },
-          // With both quantities the % is not typed: it converts as
-          // actual / estimated × 100 (capped at 100) and that number is
-          // what certifies the plan task on approval.
           { key: 'percentComplete', label: '% complete', type: 'percent', min: 0, max: 100 },
+          // Per-level file columns: documents attached to each sub-task level.
+          { key: 'filesTask', label: 'Task files', type: 'files' },
+          { key: 'filesSubTask', label: 'Sub task L1 files', type: 'files' },
+          { key: 'filesSubTaskL2', label: 'Sub task L2 files', type: 'files' },
+          { key: 'filesSubTaskL3', label: 'Sub task L3 files', type: 'files' },
+          { key: 'filesSubTaskL4', label: 'Sub task L4 files', type: 'files' },
+          { key: 'files', label: 'Row files', type: 'files' },
         ],
       }),
       f('item', 'Item', 'text', { listColumn: true, sortOrder: 30 }),
@@ -3224,6 +3263,11 @@ f('serviceLine', 'Service line', 'select', {
       f('orgName', 'Organization name', 'text', {
         required: true, listColumn: true, sortOrder: 40,
       }),
+      f('linkedOrgKyc', 'Linked org KYC file', 'select', {
+        optionsFrom: 'client_org_kyc',
+        optionsFromDetail: { orgName: 'orgName' },
+        listColumn: false, sortOrder: 42,
+      }),
       // FRD §2.2: the entity dropdown words. "Other" is a real option;
       // its specifics go in the free-text spec field below — the register
       // engine has no conditional fields, so the spec always shows and the
@@ -3268,45 +3312,43 @@ f('serviceLine', 'Service line', 'select', {
           'emailIds',
           'panNumber',
           'panStatus',
-          'panVerify',
+          'panDoc',
+          'addressProofType',
           'addressProofNumber',
-          'proofType',
           'addressProofStatus',
-          'addressProofVerify',
+          'addressProofDoc',
           'photoStatus',
-          'photoVerify',
+          'photoDoc',
+        ],
+        tableColumnSpecs: [
+          { key: 'name', label: 'Name', type: 'text' },
+          { key: 'role', label: 'Role', type: 'text' },
+          { key: 'contactNumbers', label: 'Contact numbers', type: 'text' },
+          { key: 'emailIds', label: 'Email IDs', type: 'text' },
+          { key: 'panNumber', label: 'PAN number', type: 'text' },
+          { key: 'panStatus', label: 'PAN status', type: 'text' },
+          { key: 'panDoc', label: 'PAN document', type: 'files' },
+          { key: 'addressProofType', label: 'Address proof type', type: 'text' },
+          { key: 'addressProofNumber', label: 'Address proof number', type: 'text' },
+          { key: 'addressProofStatus', label: 'Address proof status', type: 'text' },
+          { key: 'addressProofDoc', label: 'Address proof document', type: 'files' },
+          { key: 'photoStatus', label: 'Photo status', type: 'text' },
+          { key: 'photoDoc', label: 'Photo', type: 'files' },
         ],
       }),
-      // One batch per document kind, each holding multiple uploads and
-      // viewable individually.
-      f('panDocs', 'PAN card documents', 'files', { listColumn: false, sortOrder: 95 }),
-      f('addressProofDocs', 'Address proof documents', 'files', { listColumn: false, sortOrder: 96 }),
-      f('photoDocs', 'Passport size photos', 'files', { listColumn: false, sortOrder: 97 }),
       // FRD §3.1: the individual document status words live on each
       // table row; these hold the organization-level view.
       f('indPanStatus', 'Individual PAN card status', 'select', {
         options: ['Attached', 'Not attached'],
         required: true, defaultValue: 'Not attached', align: 'right', listColumn: false, sortOrder: 98,
       }),
-      f('indPanVerify', 'Individual PAN card verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 99,
-      }),
       f('indAddrStatus', 'Individual address proof status', 'select', {
         options: ['Attached', 'Not attached'],
-        required: true, defaultValue: 'Not attached', align: 'right', listColumn: false, sortOrder: 100,
-      }),
-      f('indAddrVerify', 'Individual address proof verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 101,
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: false, sortOrder: 99,
       }),
       f('indPhotoStatus', 'Passport size photo status', 'select', {
         options: ['Attached', 'Not attached'],
-        required: true, defaultValue: 'Not attached', align: 'right', listColumn: false, sortOrder: 102,
-      }),
-      f('indPhotoVerify', 'Passport size photo verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 103,
+        required: true, defaultValue: 'Not attached', align: 'right', listColumn: false, sortOrder: 100,
       }),
       f('orgMobile', 'Registered organization mobile number', 'text', {
         listColumn: true, sortOrder: 104,
@@ -3337,6 +3379,11 @@ f('serviceLine', 'Service line', 'select', {
     titleField: 'orgName',
     fields: [
       f('orgName', 'Organization', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('linkedOnboarding', 'Linked onboarding file', 'select', {
+        optionsFrom: 'client_onboarding',
+        optionsFromDetail: { fileNumber: 'fileNumber' },
+        listColumn: true, sortOrder: 5,
+      }),
       f('gstStatus', 'GST', 'select', {
         options: ['Attached', 'Not attached', 'Not applicable'],
         required: true, defaultValue: 'Not attached', align: 'right', listColumn: true, sortOrder: 30,
@@ -3345,11 +3392,6 @@ f('serviceLine', 'Service line', 'select', {
       f('gstDate', 'Date of GST registration / certificate', 'date', { listColumn: false, sortOrder: 50 }),
       f('gstValidity', 'GST validity / cancellation date', 'text', { listColumn: false, sortOrder: 55 }),
       f('gstDocs', 'GST documents', 'files', { listColumn: false, sortOrder: 60 }),
-      // FRD §5.2: verification tracks independently of the submission word.
-      f('gstVerify', 'GST verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 65,
-      }),
 
       f('firmPanStatus', 'Firm PAN card', 'select', {
         options: ['Attached', 'Not attached'],
@@ -3358,10 +3400,6 @@ f('serviceLine', 'Service line', 'select', {
       f('firmPanNumber', 'Firm PAN number', 'text', { listColumn: true, sortOrder: 80 }),
       f('firmPanDate', 'Date on PAN certificate', 'date', { listColumn: false, sortOrder: 90 }),
       f('firmPanDocs', 'Firm PAN documents', 'files', { listColumn: false, sortOrder: 100 }),
-      f('firmPanVerify', 'Firm PAN verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 105,
-      }),
 
       f('tanStatus', 'TAN number (if applicable)', 'select', {
         options: ['Attached', 'Not attached', 'Not applicable'],
@@ -3369,10 +3407,6 @@ f('serviceLine', 'Service line', 'select', {
       }),
       f('tanNumber', 'TAN number', 'text', { listColumn: false, sortOrder: 120 }),
       f('tanDocs', 'TAN documents', 'files', { listColumn: false, sortOrder: 130 }),
-      f('tanVerify', 'TAN verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 135,
-      }),
 
       // The entity-specific documents. FRD §3.3 wants them "automatically
       // marked Not Applicable" for the other entity types; the register
@@ -3385,10 +3419,6 @@ f('serviceLine', 'Service line', 'select', {
       }),
       f('partnershipDeedDate', 'Partnership deed execution date', 'date', { listColumn: false, sortOrder: 150 }),
       f('partnershipDeedDocs', 'Partnership deed documents', 'files', { listColumn: false, sortOrder: 160 }),
-      f('partnershipDeedVerify', 'Partnership deed verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 165,
-      }),
 
       f('llpAgreementStatus', 'LLP agreement', 'select', {
         options: ['Attached', 'Not attached', 'Not applicable'],
@@ -3396,10 +3426,6 @@ f('serviceLine', 'Service line', 'select', {
       }),
       f('llpAgreementDate', 'LLP agreement date', 'date', { listColumn: false, sortOrder: 180 }),
       f('llpAgreementDocs', 'LLP agreement documents', 'files', { listColumn: false, sortOrder: 190 }),
-      f('llpAgreementVerify', 'LLP agreement verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 195,
-      }),
 
       // FRD §3.3.C: applies to Companies and LLPs; the reference field
       // holds CIN for a company, LLPIN for an LLP.
@@ -3410,10 +3436,6 @@ f('serviceLine', 'Service line', 'select', {
       f('incorporationDate', 'Incorporation date', 'date', { listColumn: false, sortOrder: 210 }),
       f('cin', 'CIN / LLPIN', 'text', { listColumn: false, sortOrder: 220 }),
       f('incorporationDocs', 'Incorporation documents', 'files', { listColumn: false, sortOrder: 230 }),
-      f('incorporationVerify', 'Incorporation verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 235,
-      }),
 
       f('aoaStatus', 'Articles of association', 'select', {
         options: ['Attached', 'Not attached', 'Not applicable'],
@@ -3421,10 +3443,6 @@ f('serviceLine', 'Service line', 'select', {
       }),
       f('aoaDate', 'AOA date', 'date', { listColumn: false, sortOrder: 250 }),
       f('aoaDocs', 'AOA documents', 'files', { listColumn: false, sortOrder: 260 }),
-      f('aoaVerify', 'AOA verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 265,
-      }),
 
       f('moaStatus', 'Memorandum of association', 'select', {
         options: ['Attached', 'Not attached', 'Not applicable'],
@@ -3432,10 +3450,6 @@ f('serviceLine', 'Service line', 'select', {
       }),
       f('moaDate', 'MOA date', 'date', { listColumn: false, sortOrder: 280 }),
       f('moaDocs', 'MOA documents', 'files', { listColumn: false, sortOrder: 290 }),
-      f('moaVerify', 'MOA verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 295,
-      }),
 
       // FRD §5.3: verification observations, reasons for non-submission,
       // clarifications required from the client.
@@ -3455,7 +3469,11 @@ f('serviceLine', 'Service line', 'select', {
     titleField: 'orgName',
     fields: [
       f('orgName', 'Organization', 'text', { required: true, listColumn: true, sortOrder: 10 }),
-
+      f('linkedOnboarding', 'Linked onboarding file', 'select', {
+        optionsFrom: 'client_onboarding',
+        optionsFromDetail: { fileNumber: 'fileNumber' },
+        listColumn: true, sortOrder: 5,
+      }),
       // FRD §4.1.A: every organization registers its primary bank account.
       // The engine has no one-primary constraint across rows, so the rule
       // is the Primary flag below: exactly one account at a time carries
@@ -3577,20 +3595,6 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: false,
         sortOrder: 250,
         tableColumns: ['version', 'docType', 'uploadedBy', 'uploadDate'],
-      }),
-
-      // FRD §5.2: verification per document group.
-      f('bankVerify', 'Bank details verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 260,
-      }),
-      f('itrVerify', 'ITR verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 265,
-      }),
-      f('finVerify', 'Financial statements verification', 'select', {
-        options: VERIF_WORDS,
-        defaultValue: 'Pending Verification', align: 'right', listColumn: false, sortOrder: 270,
       }),
 
       // FRD §5.3: verification observations, reasons for non-submission,
@@ -4617,7 +4621,7 @@ f('serviceLine', 'Service line', 'select', {
       // the old 20k textarea cap that truncated it into broken JSON. The
       // declared maxLen stores it whole; 500k covers a 10x bigger schedule
       // with room to spare (the Mongo document cap is 16MB).
-      f('plan', 'Plan (JSON)', 'textarea', { listColumn: false, sortOrder: 40, maxLen: 500_000 }),
+      f('plan', 'Plan (JSON)', 'textarea', { listColumn: false, sortOrder: 40, maxLen: 2_000_000 }),
     ],
   },
 ];

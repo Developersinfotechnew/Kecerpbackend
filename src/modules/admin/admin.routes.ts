@@ -21,6 +21,8 @@ import {
 } from './user.controller.js';
 import {
   createClientController,
+  createClientUserController,
+  createClientWithUserController,
   deleteClientController,
   listClientsController,
   updateClientController,
@@ -114,6 +116,16 @@ adminRouter.get(
 adminRouter.get('/clients', requirePerm('project:view'), asyncHandler(listClientsController));
 
 adminRouter.post('/clients', requirePerm('project:create'), asyncHandler(createClientController));
+
+// Create a client-user login (superadmin creates client representative accounts).
+adminRouter.post('/clients/:id/user', requirePerm('admin:create'), asyncHandler(createClientUserController));
+
+// Combined client + user creation for the developer panel.
+adminRouter.post(
+  '/clients/with-user',
+  requirePerm('admin:create'),
+  asyncHandler(createClientWithUserController),
+);
 
 adminRouter.patch(
   '/clients/:id',

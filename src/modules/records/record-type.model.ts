@@ -146,7 +146,7 @@ export interface IRecordField {
   tableColumnSpecs?: Array<{
     key: string;
     label?: string;
-    type: 'text' | 'select' | 'number' | 'percent';
+    type: 'text' | 'select' | 'number' | 'percent' | 'files';
     optionsFrom?: string;
     optionsFromScope?: string;
     level?: 'root' | 'child' | 'grandchild';

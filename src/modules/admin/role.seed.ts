@@ -123,8 +123,8 @@ export const ROLES: RoleSeed[] = [
       'billing:view', 'billing:create', 'billing:update',
       'omops:view', 'cmms:view', 'she:view', 'she:approve',
       'task:view', 'task:create', 'task:update', 'task:approve',
-      // Head Office task assign: the PM sees tasks but does not assign them.
-      'ho-task:view',
+      // Head Office task assign: the PM sees and updates their own tasks.
+      'ho-task:view', 'ho-task:update',
       // CR-31: the PM maintains the client KYC trio for their project.
       'clientkyc:view', 'clientkyc:create', 'clientkyc:update', 'clientkyc:delete',
     ],
@@ -276,19 +276,24 @@ export const ROLES: RoleSeed[] = [
     // shared with them.
     name: 'client',
     label: 'Client Representative',
-    description: 'Client portal: project updates, site gallery, approvals for own projects.',
+    description: 'Client portal: project overview, documents, billing, quality, safety and approvals for own projects.',
     projectScopeAll: false,
     approvalLimit: 0,
     permissions: [
       'project:view',
-      'portal:view',
-      'portal:update',
-      'workflow:view',
-      'workflow:approve',
-      'clientapproval:view',
-      'clientapproval:update',
-      'notification:view',
+      'billing:view',
       'dms:view',
+      'quality:view',
+      'she:view',
+      'sla:view',
+      'clientapproval:view', 'clientapproval:update',
+      'notification:view',
+      // CR-XX: client-facing simplified modules
+      'sitejournal:view',
+      'progress:view',
+      'punchlist:view',
+      'changes:view',
+      'queries:view',
     ],
   },
   {

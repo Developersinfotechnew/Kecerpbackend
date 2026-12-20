@@ -1,4 +1,4 @@
-import { type IRecord } from './record.model.js';
+import { type IRecord, DataRecord } from './record.model.js';
 import { Project } from '../project/project.model.js';
 import { logger } from '../../core/logger/index.js';
 import {
@@ -86,11 +86,17 @@ export async function createProjectFromOnboarding(params: {
 
   try {
     const clientId = String(d.client ?? '').trim();
-    const name = String(d.projectName ?? '').trim();
-    const code = String(d.projectCode ?? '').trim().toUpperCase();
+    const clientName = String(d.clientName ?? '').trim();
+    const orgName = String(d.orgName ?? '').trim();
+    const name = clientName
+      ? `${clientName}${orgName && orgName !== clientName ? ` — ${orgName}` : ''}`
+      : String(d.projectName ?? '').trim();
+    const rawCode = String(d.projectCode ?? '').trim();
+    // Derive a short code from the client name when none is given.
+    const code = rawCode || clientName.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]?.toUpperCase() ?? '').join('');
     const enabledStages = parseServiceSelection(String(d.services ?? ''));
 
-    if (!clientId || !name || !code) {
+    if (!clientId || !name) {
       logger.warn({ ref: params.onboarding.ref }, 'onboarding row missing required fields, no project created');
       return null;
     }
@@ -99,6 +105,10 @@ export async function createProjectFromOnboarding(params: {
         { ref: params.onboarding.ref, services: String(d.services) },
         'onboarding service selection parsed to no lines, no project created',
       );
+      return null;
+    }
+    if (!code) {
+      logger.warn({ ref: params.onboarding.ref }, 'onboarding row: cannot derive project code, no project created');
       return null;
     }
 
@@ -137,6 +147,14 @@ export async function createProjectFromOnboarding(params: {
     const chainId = masterDoc
       ? await startProjectCreationChain(masterDoc, params.actor.id, params.actor.email)
       : '';
+
+    // Reverse linkage: store the created project ID on the onboarding row so
+    // the form can link back from client → project.
+    try {
+      await DataRecord.findByIdAndUpdate(params.onboarding.id, { $set: { data: { ...d, createdProjectId: master.id } } }).exec();
+    } catch (linkErr) {
+      logger.warn({ ref: params.onboarding.ref, err: String(linkErr) }, 'failed to write project link on onboarding row');
+    }
 
     logger.info(
       { ref: params.onboarding.ref, project: master.id, stages: enabledStages, chainId },

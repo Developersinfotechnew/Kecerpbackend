@@ -1125,11 +1125,8 @@ export async function softDeleteRecord(record: IRecord, actor: Actor): Promise<v
  * engineer picks "Others" in the DSR form to add a task on the fly — the new
  * task lands in the plan and is mirrored to the WBS register on next save.
  *
- * `level` is 'root' | 'child' | 'grandchild' and tells us where in the tree
- * to place the node:
- *   - 'root'       → append a new root (phase)
- *   - 'child'      → append as a child of the named root
- *   - 'grandchild' → append as a child of the named child
+ * `parentId` is the node that will become the new task's parent.
+ * Pass `null` to add a new root (phase).
  *
  * Returns the assigned task name (which may differ from the input when a
  * duplicate already exists).
@@ -1137,8 +1134,7 @@ export async function softDeleteRecord(record: IRecord, actor: Actor): Promise<v
 export async function injectPlannerTask(
   projectId: string,
   name: string,
-  level: 'root' | 'child' | 'grandchild',
-  parentName: string | null,
+  parentId: number | null,
 ): Promise<{ name: string; id: number }> {
   if (!name.trim()) throw errors.validation('Task name is required');
 
@@ -1178,51 +1174,14 @@ export async function injectPlannerTask(
   const byId = new Map<number, (typeof nodes)[number]>();
   for (const n of nodes) byId.set(n.id, n);
 
-  const roots = nodes.filter((n) => n.p === null || !byId.has(n.p));
-  const rootNames = roots.map((n) => String(n.name ?? '').trim());
-  const childSet = new Set<string>();
-  const childOf: Record<string, string> = {};
-  for (const n of nodes) {
-    const name = String(n.name ?? '').trim();
-    if (!name || n.p === null) continue;
-    const parent = byId.get(n.p);
-    const parentName = parent ? String(parent.name ?? '').trim() : '';
-    if (rootNames.includes(parentName)) {
-      childSet.add(name);
-      childOf[name] = parentName;
-    }
-  }
-
   const trimmed = name.trim();
-
-  // Decide the actual parent and level for this task. The caller tells us
-  // the intended level, but we honour the actual tree so the task ends up
-  // in the right place even when the parent is missing.
-  let targetParentId: number | null = null;
-  let actualLevel: 'root' | 'child' | 'grandchild' = level;
-
-  if (level === 'root') {
-    // Append as a new root (phase). No parent.
-  } else if (level === 'child') {
-    const parentNode = nodes.find((n) => rootNames.includes(String(n.name ?? '').trim()) && String(n.name ?? '').trim() === (parentName ?? '').trim());
-    targetParentId = parentNode ? parentNode.id : null;
-  } else if (level === 'grandchild') {
-    const parentNode = nodes.find((n) => childSet.has(String(n.name ?? '').trim()) && String(n.name ?? '').trim() === (parentName ?? '').trim());
-    targetParentId = parentNode ? parentNode.id : null;
-    if (!targetParentId) {
-      // Fall back: place as a child if the named parent doesn't exist yet.
-      actualLevel = 'child';
-      targetParentId = null;
-    }
-  }
 
   // Check for exact duplicate under the same parent.
   const dup = nodes.find((n) => {
     const nameMatch = String(n.name ?? '').trim() === trimmed;
     if (!nameMatch) return false;
-    if (actualLevel === 'root') return n.p === null || !byId.has(n.p);
-    if (actualLevel === 'child') return n.p === targetParentId;
-    return n.p === targetParentId;
+    if (parentId === null) return n.p === null || !byId.has(n.p);
+    return n.p === parentId;
   });
   if (dup) {
     return { name: trimmed, id: dup.id };
@@ -1230,7 +1189,7 @@ export async function injectPlannerTask(
 
   // Assign a fresh id higher than any existing one.
   const maxId = nodes.reduce((m, n) => Math.max(m, n.id), 0);
-  const newNode = { id: maxId + 1, p: targetParentId, name: trimmed, dur: 1, pct: 0, pred: [], open: true, rem: '', as: '', ae: '', off: 0 };
+  const newNode = { id: maxId + 1, p: parentId, name: trimmed, dur: 1, pct: 0, pred: [], open: true, rem: '', as: '', ae: '', off: 0 };
   nodes.push(newNode);
 
   // Persist the updated plan JSON.

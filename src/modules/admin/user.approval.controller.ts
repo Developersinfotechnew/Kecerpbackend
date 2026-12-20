@@ -154,7 +154,7 @@ export async function setServicesController(req: Request, res: Response): Promis
     throw errors.validation('services must be an array');
   }
 
-  const VALID_SERVICES = new Set(['backoffice', 'epc', 'pmc', 'eptp', 'om', 'shared']);
+  const VALID_SERVICES = new Set(['backoffice', 'epc', 'pmc', 'eptp', 'om', 'shared', 'client']);
   const cleaned: string[] = [];
   for (const s of raw as unknown[]) {
     if (typeof s === 'string' && VALID_SERVICES.has(s)) {

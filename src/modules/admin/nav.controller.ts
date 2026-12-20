@@ -276,7 +276,7 @@ async function buildCatalogue(
     }
   }
 
-  const suiteOrder = ['backoffice', 'shared', 'epc', 'pmc', 'eptp', 'om'];
+  const suiteOrder = ['backoffice', 'shared', 'client', 'epc', 'pmc', 'eptp', 'om'];
   return suiteOrder
     .filter((suite) => bySuite.has(suite))
     .map((suite) => ({

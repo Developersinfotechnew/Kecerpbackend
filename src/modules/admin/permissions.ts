@@ -54,13 +54,20 @@ export const MODULES = [
   'clientkyc',
   // CR-02: the two-way client portal surface.
   'portal',
+  // CR-XX: simplified client-facing modules — lightweight wrappers over
+  // internal records, not separate tables.
+  'sitejournal',
+  'progress',
+  'punchlist',
+  'changes',
+  'queries',
 ] as const;
 export type Module = (typeof MODULES)[number];
 
 /** Which suite each module belongs to. Drives the suite tabs. */
 export const MODULE_SUITE: Record<
   Module,
-  'backoffice' | 'epc' | 'pmc' | 'eptp' | 'om' | 'shared'
+  'backoffice' | 'client' | 'epc' | 'pmc' | 'eptp' | 'om' | 'shared'
 > = {
   lead: 'backoffice',
   contract: 'backoffice',
@@ -74,27 +81,32 @@ export const MODULE_SUITE: Record<
   'ho-task': 'shared',
   notification: 'backoffice',
   crm: 'epc',
-  project: 'shared',
+  project: 'client',
   engineering: 'eptp',
-  procurement: 'epc',
+  procurement: 'client',
   compliance: 'pmc',
   boq: 'epc',
-  billing: 'epc',
+  billing: 'client',
   assets: 'om',
   cmms: 'om',
   spares: 'om',
   utilities: 'om',
-  quality: 'om',
-  she: 'om',
+  quality: 'client',
+  she: 'client',
   manpower: 'shared',
   sla: 'om',
-  omops: 'om',
-  dms: 'shared',
+  omops: 'client',
+  dms: 'client',
   workflow: 'shared',
   admin: 'shared',
-  clientapproval: 'shared',
+  clientapproval: 'client',
   clientkyc: 'backoffice',
-  portal: 'shared',
+  portal: 'client',
+  sitejournal: 'client',
+  progress: 'client',
+  punchlist: 'client',
+  changes: 'client',
+  queries: 'client',
 };
 
 export const PERMISSIONS: string[] = MODULES.flatMap((module) =>

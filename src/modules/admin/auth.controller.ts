@@ -136,11 +136,16 @@ export async function loginController(req: Request, res: Response): Promise<void
     maxAge: 30 * 24 * 60 * 60 * 1000,
   });
 
+  const redirect =
+    user.roleName === 'client' ? '/portal/my'
+    : '/dashboard';
+
   res.json({
     ok: true,
     data: {
       accessToken,
       user: toClientUser(authUser),
+      redirect,
     },
   });
 }

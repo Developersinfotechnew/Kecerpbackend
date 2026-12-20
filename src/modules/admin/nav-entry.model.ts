@@ -12,7 +12,7 @@ import { Schema, model, type Document, type Types } from 'mongoose';
 export interface INavEntry extends Document {
   _id: Types.ObjectId;
 
-  suite: 'backoffice' | 'epc' | 'pmc' | 'eptp' | 'om' | 'shared';
+  suite: 'backoffice' | 'client' | 'epc' | 'pmc' | 'eptp' | 'om' | 'shared';
   group: string;
 
   /** Route path under the dashboard, for example "/pmc/registers". */
@@ -39,7 +39,7 @@ const navEntrySchema = new Schema<INavEntry>(
   {
     suite: {
       type: String,
-      enum: ['backoffice', 'epc', 'pmc', 'eptp', 'om', 'shared'],
+      enum: ['backoffice', 'client', 'epc', 'pmc', 'eptp', 'om', 'shared'],
       required: true,
       index: true,
     },
