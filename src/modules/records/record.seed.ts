@@ -406,6 +406,13 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         sortOrder: 90,
         optionsFrom: 'vendor_master',
       }),
+      // Attachment for a BOQ item: Excel sheet, PDF, Word or an image. The
+      // uploads engine accepts any mime type, so one 'file' field covers all
+      // four kinds; stored like every other file field ({url, name, ...}).
+      f('document', 'Attachment (Excel / PDF / Word / image)', 'file', {
+        listColumn: false,
+        sortOrder: 95,
+      }),
       f('poRef', 'PO reference', 'text', {
         listColumn: false,
         sortOrder: 100,

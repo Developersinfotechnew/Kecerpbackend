@@ -485,6 +485,10 @@ export const NAV_SEED: NavSeed[] = [
     modules: ['project'],
     sortOrder: 111,
   },
+  /* WBS hierarchy and Baseline revisions — hidden by client request. The rows
+     are commented out, not deleted: uncomment them to bring the tabs back.
+     Boot sync prunes active /registers/* rows missing from NAV_SEED, so the
+     moment these rows are out of the seed the sidebar rows deactivate.
   {
     suite: 'epc',
     group: 'Execution',
@@ -506,7 +510,7 @@ export const NAV_SEED: NavSeed[] = [
     requiredPermission: 'project:view',
     modules: ['project'],
     sortOrder: 112,
-  },
+  }, */
   {
     // Matrix row 7: a scope or design variation. PM -> commercial / finance
     // impact check -> management sanction (role-driven chain).
@@ -532,6 +536,35 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 120,
   },
   {
+    // The BOQ Indent Desk's Execution lens: the same desk as the Commercial
+    // row below, opened with amounts hidden (?lens=execution). One screen,
+    // two entries — execution staff never see rates, values or totals.
+    suite: 'epc',
+    group: 'Execution',
+    path: '/epc/boq-indent?lens=execution',
+    label: 'BOQ Indent Desk',
+    icon: 'cart',
+    description: 'Indents and PRs against the BOQ balance, amounts hidden (execution lens).',
+    requiredPermission: 'boq:view',
+    modules: ['boq'],
+    sortOrder: 122,
+  },
+  {
+    // Execution staff's entry to the desk's Indents / PR view: the same desk
+    // (amounts hidden) opened directly on the Pr tab (?tab=pr). The sidebar
+    // highlight is tab-aware, so this row lights only while the Pr tab is
+    // live; the plain Execution row above covers the other tabs.
+    suite: 'epc',
+    group: 'Execution',
+    path: '/epc/boq-indent?lens=execution&tab=pr',
+    label: 'Indents / PR',
+    icon: 'file-text',
+    description: 'Site purchase indents and PRs raised against the BOQ, amounts hidden (execution lens).',
+    requiredPermission: 'boq:view',
+    modules: ['boq'],
+    sortOrder: 121,
+  },
+  {
     // CR-11: the PM daily progress report. Shared suite so every role that
     // owns a project sees it; the register itself gates on project:create.
     suite: 'shared',
@@ -547,14 +580,14 @@ export const NAV_SEED: NavSeed[] = [
   },
   {
     suite: 'epc',
-    group: 'Commercial',
+    group: 'Execution',
     path: '/epc/boq',
     label: 'BOQ and estimation',
     icon: 'list',
     description: 'Line items, rates, ordered quantity, status.',
     requiredPermission: 'boq:view',
     modules: ['boq'],
-    sortOrder: 200,
+    sortOrder: 122,
   },
   {
     // Client's "BOQ Indent Desk": indents raised against the BOQ balance,
