@@ -941,6 +941,11 @@ export async function createRecord(
   const rawData = (input.data ?? {}) as Record<string, unknown>;
   const data = validateData(type, rawData, { partial: false });
 
+  // The three CR-31 KYC registers link on a normalized org-name key, not on
+  // the raw spelling: recompute it from this row's orgName on every write so
+  // "7.2 TPD Org" and "7.2TPD Org" stay linked to the same files.
+  applyKycOrgKey(type.key, data);
+
   // Client DSR log (item 6): the add form's single entry word, "Submit for
   // approval", is a verb, not a stored status. The row is born in the
   // register's own pre-chain word and the chain stamps it in flight, so the
@@ -979,7 +984,308 @@ export async function createRecord(
   // preventive work order straight onto the maintenance schedule.
   if (type.key === 'assets_register') await scheduleFirstPm(created);
 
+  // CR-31: adding a KYC onboarding file opens its organization document set
+  // so the next process (GST, firm PAN, deed uploads) happens on that row,
+  // and the bank details row that follows the organization set — all three
+  // registers line up on one save, not just at the next boot.
+  if (type.key === 'client_onboarding') {
+    const org = await autoCreateLinkedOrgKyc(created, actor);
+    if (org) await autoCreateLinkedBankKyc(org, actor);
+  }
+
+  // CR-31: the bank details file is the next process after the organization
+  // document set. A hand-created org row that already lands complete must
+  // not leave that process missing, so run the same check on create.
+  if (type.key === 'client_org_kyc') await autoCreateLinkedBankKyc(created, actor);
+
   return created;
+}
+
+/**
+ * The three CR-31 KYC registers describe one organization, so every row of
+ * them carries a normalized key of its orgName — "7.2 TPD Org" and
+ * "7.2TPD Org" key identically. The link lookups and the boot backfill match
+ * on this key, not on the raw spelling the operator typed, which is why the
+ * registers could never line up when each register's name was typed
+ * slightly differently.
+ */
+const KYC_LINK_KEYS = new Set(['client_onboarding', 'client_org_kyc', 'client_bank_kyc']);
+
+function normalizeOrgKey(orgName: string): string {
+  return orgName.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** Stamps (or moves) a KYC row's orgNameKey from its current orgName. */
+function applyKycOrgKey(typeKey: string, data: Record<string, unknown>): void {
+  if (!KYC_LINK_KEYS.has(typeKey)) return;
+  const key = normalizeOrgKey(String(data.orgName ?? '').trim());
+  if (key) data.orgNameKey = key;
+}
+
+/**
+ * Auto-open the organization KYC file when a client onboarding file is added.
+ *
+ * The onboarding register is the header: the organization-level document set
+ * (GST, firm PAN, deed / incorporation documents) lives in client_org_kyc,
+ * one row per onboarding file. Creating the header opens the document row
+ * with its organization name and the link back to the onboarding file
+ * (client_org_kyc.linkedOnboarding). The onboarding header itself no longer
+ * carries a reverse link — the linkedOrgKyc field was dropped from the seed.
+ *
+ * Never throws into the create path: a failure logs and leaves the onboarding
+ * row intact, so a missing catalogue or counter race cannot block the KYC
+ * header. The org row is still creatable by hand later — auto-creation is a
+ * convenience, not the source of truth.
+ */
+async function autoCreateLinkedOrgKyc(
+  onboarding: IRecord,
+  actor: Actor,
+): Promise<IRecord | null> {
+  try {
+    const d = onboarding.data as Record<string, unknown>;
+
+    const orgType = await RecordType.findOne({ key: 'client_org_kyc', deletedAt: null }).exec();
+    if (!orgType) {
+      logger.warn({ ref: onboarding.ref }, 'client_org_kyc register missing, no org KYC auto-created');
+      return null;
+    }
+
+    const orgName = String(d.orgName ?? '').trim();
+    const clientName = String(d.clientName ?? '').trim();
+    if (!orgName) return null;
+    const key = normalizeOrgKey(orgName);
+
+    // Link by the normalized org-name key: one org holds one document set, so
+    // the match key is this file's organization, not its client name, and
+    // "7.2 TPD Org" reuses the file opened for "7.2TPD Org". Two onboarding
+    // headers for the same org reuse one org KYC file.
+    const existing = await DataRecord.findOne({
+      typeKey: 'client_org_kyc',
+      $or: [{ 'data.orgNameKey': key }, { 'data.orgName': orgName }],
+      deletedAt: null,
+    }).exec();
+    if (existing) {
+      // A reused file may still carry a stale "Linked onboarding file" value
+      // (opened by hand, or before the onboarding lookup landed): repair it.
+      if (clientName && existing.data !== undefined) {
+        const od = existing.data as Record<string, unknown>;
+        if (String(od.linkedOnboarding ?? '') !== clientName) {
+          od.linkedOnboarding = clientName;
+          if (!existing.data.orgNameKey) existing.data.orgNameKey = key;
+          existing.markModified('data');
+          await existing.save();
+        }
+      }
+      logger.info(
+        { onboarding: onboarding.ref, orgKyc: existing.ref },
+        'onboarding add reused existing org KYC file',
+      );
+      return existing;
+    }
+
+    // The linkedOnboarding select on the org side offers the onboarding
+    // register's title values (its titleField is clientName), so it stores
+    // the client name, not the ref — the same value the datalist would save.
+    // Run the type's validator so every absent required field (GST, firm
+    // PAN, deed statuses…) lands with its default word instead of blank.
+    // The non-partial validator rejects missing required fields, so seed
+    // each absent key with its empty value first — for the required status
+    // selects that is the field's default word ("Not attached").
+    const payload: Record<string, unknown> = { orgName, orgNameKey: key, linkedOnboarding: clientName };
+    for (const field of orgType.fields) {
+      if (Object.prototype.hasOwnProperty.call(payload, field.key)) continue;
+      payload[field.key] = emptyValue(field);
+    }
+    const orgData = validateData(orgType, payload, { partial: false });
+    // orgNameKey is code state, not a declared field: the validator drops it
+    // from the payload, so stamp it after validation and let Mongo keep it.
+    orgData.orgNameKey = key;
+    const seq = await nextSeq(orgType.key);
+    const created = await DataRecord.create({
+      typeKey: orgType.key,
+      seq,
+      ref: formatRef(orgType.refPrefix, seq),
+      projectId: onboarding.projectId,
+      clientId: onboarding.clientId,
+      data: orgData,
+      createdBy: actor,
+      updatedBy: actor,
+    });
+
+    logger.info(
+      { onboarding: onboarding.ref, orgKyc: created.ref },
+      'org KYC auto-created from onboarding add',
+    );
+    return created;
+  } catch (err) {
+    logger.warn(
+      { ref: onboarding.ref, err: String(err) },
+      'org KYC auto-creation from onboarding add failed',
+    );
+    return null;
+  }
+}
+
+/**
+ * Auto-open the bank details file when an organization KYC file is finished.
+ *
+ * Bank details (client_bank_kyc) is the process after the organization
+ * document set: the row is opened with the client's organization name and the
+ * linked onboarding file already filled in, so the operator only edits the
+ * row to add the banking evidence. The two required text fields
+ * (bank name, account number) are left blank on purpose — partial
+ * validation, not the full validator, so a required-text blank cannot
+ * block the auto-create.
+ *
+ * Idempotent: one bank file per organization, looked up by its title
+ * (orgName). Never throws into the record path — a failure logs and leaves
+ * the org row intact; the bank row is still creatable by hand.
+ */
+async function autoCreateLinkedBankKyc(orgKyc: IRecord, actor: Actor): Promise<IRecord | null> {
+  try {
+    const d = orgKyc.data as Record<string, unknown>;
+
+    const bankType = await RecordType.findOne({ key: 'client_bank_kyc', deletedAt: null }).exec();
+    if (!bankType) {
+      logger.warn({ ref: orgKyc.ref }, 'client_bank_kyc register missing, no bank details auto-created');
+      return null;
+    }
+
+    const orgName = String(d.orgName ?? '').trim();
+    if (!orgName) return null;
+    const key = normalizeOrgKey(orgName);
+
+    // The linked onboarding file is the client name (the onboarding register's
+    // title value). Resolve it from the onboarding row that matches this
+    // organization's normalized key — the three registers link on that key,
+    // not on the raw spelling; the org row's own copy is the fallback for
+    // rows opened before the onboarding lookup existed.
+    let clientName = String(d.linkedOnboarding ?? '').trim();
+    const onboardingMatch = await DataRecord.findOne({
+      typeKey: 'client_onboarding',
+      $or: [{ 'data.orgNameKey': key }, { 'data.orgName': orgName }],
+      deletedAt: null,
+    }).exec();
+    if (onboardingMatch) {
+      clientName =
+        String((onboardingMatch.data as Record<string, unknown>).clientName ?? '').trim() || clientName;
+    }
+
+    const existing = await DataRecord.findOne({
+      typeKey: 'client_bank_kyc',
+      $or: [{ 'data.orgNameKey': key }, { 'data.orgName': orgName }],
+      deletedAt: null,
+    }).exec();
+    if (existing) {
+      // A reused file may still carry a stale "Linked onboarding file" value
+      // (opened by hand, or before the onboarding lookup landed): repair it.
+      const bd = existing.data as Record<string, unknown>;
+      if (clientName && String(bd.linkedOnboarding ?? '') !== clientName) {
+        bd.linkedOnboarding = clientName;
+        if (!bd.orgNameKey) bd.orgNameKey = key;
+        existing.markModified('data');
+        await existing.save();
+      }
+      logger.info(
+        { orgKyc: orgKyc.ref, bankKyc: existing.ref },
+        'org KYC reused existing bank details file',
+      );
+      return existing;
+    }
+
+    const payload: Record<string, unknown> = { orgName, orgNameKey: key };
+    if (clientName) payload.linkedOnboarding = clientName;
+    // Seed defaults for the status / select fields so the row is complete
+    // except for what the operator must type: required text fields without a
+    // default stay absent and stay blank until edited.
+    for (const field of bankType.fields) {
+      if (Object.prototype.hasOwnProperty.call(payload, field.key)) continue;
+      if (field.required && !field.defaultValue) continue;
+      payload[field.key] = emptyValue(field);
+    }
+    const bankData = validateData(bankType, payload, { partial: true });
+    // Same as the org row: the key is code state, not a declared field.
+    bankData.orgNameKey = key;
+    const seq = await nextSeq(bankType.key);
+    const created = await DataRecord.create({
+      typeKey: bankType.key,
+      seq,
+      ref: formatRef(bankType.refPrefix, seq),
+      projectId: orgKyc.projectId,
+      clientId: orgKyc.clientId,
+      data: bankData,
+      createdBy: actor,
+      updatedBy: actor,
+    });
+
+    logger.info(
+      { orgKyc: orgKyc.ref, bankKyc: created.ref },
+      'bank details auto-created from org KYC',
+    );
+    return created;
+  } catch (err) {
+    logger.warn(
+      { ref: orgKyc.ref, err: String(err) },
+      'bank KYC auto-creation from org KYC failed',
+    );
+    return null;
+  }
+}
+
+/**
+ * Boot-time backfill for the CR-31 KYC chain.
+ *
+ * Three passes, all idempotent:
+ *  1. Stamp `orgNameKey` on every existing row of the three KYC registers —
+ *     the live write path does it on every save, but rows created before the
+ *     key existed carry no key and would not match the link lookups.
+ *  2. Open the missing links: each onboarding file gets its organization file
+ *     (and its "Linked onboarding file" pointer is repaired if stale), and
+ *     that organization file gets its bank details row.
+ *  3. Every pre-existing organization file that still has no bank row gets
+ *     one (covers org files opened by hand before the bank hook shipped).
+ * A re-run on the next boot changes nothing.
+ */
+export async function backfillKycLinks(actor: Actor): Promise<void> {
+  let stamped = 0;
+  for (const typeKey of KYC_LINK_KEYS) {
+    const rows = await DataRecord.find({ typeKey, deletedAt: null }).exec();
+    for (const row of rows) {
+      const d = row.data as Record<string, unknown>;
+      const key = normalizeOrgKey(String(d.orgName ?? '').trim());
+      if (!key) continue;
+      if (String(d.orgNameKey ?? '') !== key) {
+        d.orgNameKey = key;
+        row.markModified('data');
+        await row.save();
+        stamped += 1;
+      }
+    }
+  }
+
+  let linked = 0;
+  let banked = 0;
+  const onboardingRows = await DataRecord.find({ typeKey: 'client_onboarding', deletedAt: null }).exec();
+  for (const row of onboardingRows) {
+    const org = await autoCreateLinkedOrgKyc(row, actor);
+    if (org) {
+      linked += 1;
+      const bank = await autoCreateLinkedBankKyc(org, actor);
+      if (bank) banked += 1;
+    }
+  }
+
+  // Pre-existing org files not reached through an onboarding file (opened by
+  // hand before the org hook shipped) still need their bank row.
+  const orgRows = await DataRecord.find({ typeKey: 'client_org_kyc', deletedAt: null }).exec();
+  for (const row of orgRows) {
+    const bank = await autoCreateLinkedBankKyc(row, actor);
+    if (bank) banked += 1;
+  }
+
+  if (stamped > 0) logger.info({ stamped }, 'KYC link backfill stamped orgNameKey on existing rows');
+  if (linked > 0) logger.info({ linked }, 'KYC link backfill opened missing org files from onboarding');
+  if (banked > 0) logger.info({ banked }, 'KYC link backfill opened missing bank files from org KYC');
 }
 
 /**
@@ -1070,6 +1376,7 @@ export async function updateRecord(
   if ('data' in input && input.data !== undefined) {
     const partial = validateData(type, input.data as Record<string, unknown>, { partial: true });
     record.data = { ...record.data, ...partial };
+    applyKycOrgKey(type.key, record.data as Record<string, unknown>);
     record.markModified('data');
   }
 
@@ -1103,6 +1410,16 @@ export async function updateRecord(
   // order carries the asset's next-due date forward and books the next one.
   if (type.key === 'assets_register') await scheduleFirstPm(record);
   if (type.key === 'maintenance_schedule') await rollNextPm(record);
+
+  // CR-31: finishing an organization KYC file (an edit) opens the next
+  // process — its bank details row — with the client already on it.
+  // Idempotent, so it is safe to run on every org-KYC save.
+  if (type.key === 'client_org_kyc') await autoCreateLinkedBankKyc(record, actor);
+
+  // CR-31: editing an onboarding header re-runs the org link so a changed
+  // organization name (or a first save before the create-time hook existed)
+  // still lands the org + bank files, and repairs their link values.
+  if (type.key === 'client_onboarding') await autoCreateLinkedOrgKyc(record, actor);
 
   return record;
 }

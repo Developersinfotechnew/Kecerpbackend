@@ -10,6 +10,7 @@ import { Project } from './modules/project/project.model.js';
 import { User } from './modules/admin/user.model.js';
 import { WORKFLOW_SEED } from './modules/workflow/workflow.seed.js';
 import { backfillMissingApprovals, backfillStuckStepOne } from './modules/records/approval-backfill.js';
+import { backfillKycLinks } from './modules/records/record.service.js';
 
 /**
  * Catalogue sync, run on every boot.
@@ -197,6 +198,41 @@ async function ensureVendorSamples(): Promise<void> {
 }
 
 /**
+ * One-shot data migration: the onboarding register's "year of acquiring the
+ * client" was a fiscal-year select ("2025-26") and is now a calendar date.
+ * Any row still holding a fiscal-year string is rewritten to the start of
+ * that financial year (April 1), so the date edit validates and the
+ * KEC/FileCode/Year file number keeps reading the same year. Idempotent: a
+ * converted value ("2025-04-01") no longer matches the fiscal-year shape, so
+ * a later boot touches nothing.
+ */
+async function migrateOnboardingYearToDates(): Promise<void> {
+  const rows = await DataRecord.find({
+    typeKey: 'client_onboarding',
+    'data.year': { $regex: '^\\d{4}-\\d{2,3}$' },
+    deletedAt: null,
+  }).exec();
+  let modified = 0;
+  for (const row of rows) {
+    const [startRaw, endRaw] = String(row.data.year ?? '').split('-');
+    const start = Number(startRaw);
+    const end = Number(endRaw);
+    // "2025-26" is the financial year beginning April 2025; only fiscal
+    // pairs (end === last two of start + 1) are converted, anything else is
+    // left for a human to fix.
+    if (!Number.isFinite(start) || end !== start % 100 + 1) continue;
+    await DataRecord.updateOne(
+      { _id: row._id },
+      { $set: { 'data.year': `${start}-04-01` } },
+    ).exec();
+    modified += 1;
+  }
+  if (modified > 0) {
+    logger.info({ modified }, 'onboarding year fiscal strings migrated to calendar dates');
+  }
+}
+
+/**
  * Syncs every code-defined catalogue into the database.
  *
  * Runs at most once concurrently. A boot that hits two catalogue gaps in quick
@@ -220,11 +256,18 @@ export function syncCatalogues(): Promise<void> {
         migrateDsrApprovedWord(),
         migrateDsrDciInFlightWords(),
         migratePoStatusWords(),
+        migrateOnboardingYearToDates(),
       ]);
 
       try {
         await backfillMissingApprovals();
         await backfillStuckStepOne();
+        // CR-31: the KYC chain — onboarding -> org KYC -> bank details —
+        // links on a normalized org-name key. The backfill stamps that key on
+        // every existing row and opens any missing org / bank file, so files
+        // created before the auto-create hooks (or typed by hand under a
+        // different spelling) still connect. Never blocks boot: log and go on.
+        await backfillKycLinks({ id: '', email: 'seed@kec.local', name: 'System seed' });
       } catch (err) {
         logger.warn({ err }, 'approval backfill failed');
       }

@@ -135,6 +135,14 @@ export interface IRecordField {
   tableColumns?: string[];
 
   /**
+   * What the table editor labels each row: the card header, the remove button
+   * and the add button. Planner-backed task tables read "Task"; a people
+   * table such as the Client KYC proprietor/partner/director list sets its own
+   * label ("Person"). Absent = "Task" for planner tables, "Row" otherwise.
+   */
+  tableRowLabel?: string;
+
+  /**
    * Cell editors for a table field's rows, one spec per row key. A key
    * without a spec gets a free-text cell. A 'select' cell is fed from a
    * source: `optionsFrom` names the source. For the DSR plan-tasks table
@@ -229,6 +237,10 @@ const fieldSchema = new Schema<IRecordField>(
 
     // CR-11: column names an inline table field expects on each row.
     tableColumns: { type: [String], default: [] },
+
+    // Label the table editor gives each row (card header, add/remove button).
+    // Planner task tables read "Task"; a people table names its rows "Person".
+    tableRowLabel: { type: String, default: undefined },
 
     // DSR plan-tasks table: per-column cell editor specs, stored as plain
     // JSON (Mixed) so nested option-source keys survive the round-trip.
