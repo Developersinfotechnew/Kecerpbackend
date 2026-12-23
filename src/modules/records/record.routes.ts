@@ -22,6 +22,7 @@ import {
   injectPlannerTaskController,
   listRecordsController,
   listTypesController,
+  searchRecordsController,
   updateRecordController,
   updateTypeController,
 } from './record.controller.js';
@@ -217,6 +218,11 @@ recordRouter.get(
 );
 
 // ---- records ----
+// Global cross-register search. Gated per type inside the controller (the
+// caller only sees registers they already have view permission on), so no
+// static route-level permission here. Registered before the :key routes so
+// "search" is not swallowed as a type key.
+recordRouter.get('/search', asyncHandler(searchRecordsController));
 recordRouter.get('/:key', asyncHandler(listRecordsController));
 recordRouter.get('/:key/:id', asyncHandler(getRecordController));
 recordRouter.post('/:key/bulk', asyncHandler(createRecordsBulkController));

@@ -203,6 +203,47 @@ export async function fieldVocabularyController(_req: Request, res: Response): P
 // Records
 // ---------------------------------------------------------------------------
 
+/**
+ * Global search: one query, every register the caller may view. The top-bar
+ * search box feeds this — it is the only cross-register search endpoint, so
+ * permission is enforced per type here (a user may only search registers they
+ * already have view rights on, in their project scope). Results are capped
+ * per type; the caller takes the head of the flat list.
+ */
+export async function searchRecordsController(req: Request, res: Response): Promise<void> {
+  const user = req.user;
+  if (!user) throw errors.unauthenticated();
+
+  const q = String(req.query.q ?? '').trim();
+  if (q === '') {
+    res.json({ ok: true, data: { items: [] } });
+    return;
+  }
+
+  const perType = clampInt(req.query.limit, 3, 1, 20);
+  const scope = await readScope(req);
+  const types = (await listTypes()).filter((t) => user.permissions.includes(permFor(t, 'view')));
+
+  const per = await Promise.all(
+    types.map(async (t) => {
+      try {
+        const page = await listRecords(t, scope, { search: q, limit: perType, skip: 0 });
+        return page.items.map((r) => ({
+          typeKey: t.key,
+          typeLabel: t.label,
+          ref: r.ref,
+          title: t.titleField ? String(r.data[t.titleField] ?? '').trim() : '',
+        }));
+      } catch {
+        // One slow or failing register must not sink the whole search.
+        return [] as Array<{ typeKey: string; typeLabel: string; ref: string; title: string }>;
+      }
+    }),
+  );
+
+  res.json({ ok: true, data: { items: per.flat() } });
+}
+
 export async function listRecordsController(req: Request, res: Response): Promise<void> {
   const key = param(req, 'key');
 

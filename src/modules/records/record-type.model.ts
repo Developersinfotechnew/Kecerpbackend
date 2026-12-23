@@ -161,6 +161,8 @@ export interface IRecordField {
     parentCell?: string;
     min?: number;
     max?: number;
+    /** Render the cell as a fixed value (e.g. the L1 rate locked on a PO). */
+    readonly?: boolean;
   }>;
 
   /** Anchor JS regex pattern string for text fields. undefined = no pattern check. */

@@ -643,6 +643,15 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: false,
         sortOrder: 12,
       }),
+      f('rate', 'Rate (₹)', 'currency', {
+        // The L1 vendor's quoted unit rate, taken onto the PO draft
+        // (3.2: rates come from the L1 quotation and are not re-typed on
+        // the PO). Editable only by the PO raiser — the draft flow
+        // prefills it, the form does not hide it.
+        align: 'right',
+        listColumn: true,
+        sortOrder: 22,
+      }),
       f('value', 'PO value (₹L)', 'currency', {
         align: 'right',
         listColumn: true,
@@ -679,7 +688,9 @@ f('serviceLine', 'Service line', 'select', {
         sortOrder: 50,
       }),
       f('status', 'Status', 'status', {
-        options: ['Draft', 'Pending approval', 'Approved', 'Rejected', 'In production', 'Part received', 'On track', 'Delayed', 'Delivered', 'Closed'],
+        // 6.1/6.2: 'Issued' is the post-issue state (locked entries,
+        // CANCELLED mark on a cancel); 'Cancelled' is the cancel state.
+        options: ['Draft', 'Pending approval', 'Approved', 'Rejected', 'Issued', 'Cancelled', 'In production', 'Part received', 'On track', 'Delayed', 'Delivered', 'Closed'],
         required: true,
         defaultValue: 'Draft',
         align: 'right',
@@ -698,9 +709,93 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: true,
         sortOrder: 72,
       }),
-      f('terms', 'Terms and conditions', 'text', {
+      // 3.1/3.2: the PO draft pulled from the RFQ and its L1 quotation —
+      // vendor contact/phone ride on the supplier entry, delivery days on
+      // the L1 vendor's quote terms (absent = 15-day default), the
+      // supplier's per-item rates lock on the PO, and a draft-number series
+      // keeps PO-<year>-NNN distinct from the register's PO-NNNN counter.
+      f('poNo', 'PO no (series)', 'text', {
         listColumn: false,
-        sortOrder: 73,
+        sortOrder: 74,
+      }),
+      f('contact', 'Contact person', 'text', {
+        listColumn: false,
+        sortOrder: 75,
+      }),
+      f('phone', 'Phone', 'text', {
+        listColumn: false,
+        sortOrder: 76,
+      }),
+      // 4.1: the purchase section fills these in from the Vendor master
+      // before the order is issued — the GSTIN rides on the vendor row,
+      // the address on the vendor's registered address.
+      f('vendorGstin', 'Vendor GSTIN', 'text', {
+        listColumn: false,
+        sortOrder: 77,
+      }),
+      f('vendorAddress', 'Vendor address', 'text', {
+        listColumn: false,
+        sortOrder: 80,
+      }),
+      f('deliveryDays', 'Delivery days quoted', 'number', {
+        defaultValue: '15',
+        align: 'right',
+        listColumn: false,
+        sortOrder: 81,
+      }),
+      f('lines', 'Items & supplier rates', 'table', {
+        // One row per RFQ item carried into the PO from the L1 quote:
+        // { boqRef, desc, qty, rate } (3.2: items and quantities come from
+        // the RFQ; the L1 rate locks on the PO — the rate cell is readonly,
+        // qty stays editable).
+        tableColumns: ['boqRef', 'desc', 'qty', 'rate'],
+        tableColumnSpecs: [
+          { key: 'boqRef', label: 'BOQ item', type: 'text' },
+          { key: 'desc', label: 'Description', type: 'text' },
+          { key: 'qty', label: 'Qty', type: 'number', min: 0 },
+          { key: 'rate', label: 'Rate (₹)', type: 'number', min: 0, readonly: true },
+        ],
+        listColumn: false,
+        sortOrder: 82,
+      }),
+      f('terms', 'Terms and conditions', 'text', {
+        // 5.2: a new draft starts with the nine standard terms. Each PO
+        // keeps its own copy (5.1) — the text is the numbered clause list;
+        // the 5.x editor numbers the clauses on the screen.
+        // Worded identically to STANDARD_PO_TERMS in
+        // frontend/src/lib/po-terms.ts — the draft builder and the seed
+        // default must start from the same nine clauses.
+        defaultValue: [
+          'Firm rates: the quoted rates are firm for the quotation validity period and are not subject to escalation.',
+          'Conformity to specification: material shall conform to the agreed specification, drawings and standards; non-conforming items will be rejected at the vendor cost.',
+          'Delivery and liquidated damages: delivery within the period stated in the order. For delay, liquidated damages at 0.5% of the delayed item value per week, up to a maximum of 5%, without prejudice to the other remedies available.',
+          'Test certificates: material shall be accompanied by the applicable test certificates and reports from the manufacturer or an approved body.',
+          'Quantity verification: quantity is verified at receipt; shortages or excesses beyond the agreed tolerance are adjusted against the invoice.',
+          'GST invoice: the invoice shall show the GST breakup with CGST, SGST/IGST as applicable and the tax invoice number.',
+          'Warranty: warranty for twelve months from commissioning, or 1000 running hours, whichever is earlier, or as specified in the order.',
+          'Cancellation: the buyer may cancel or reduce the order in whole or in part; the vendor is paid for work actually executed and approved, up to the value of material ordered.',
+          'Jurisdiction: the order is governed by the law of, and subject to the jurisdiction of the courts at, the delivery site.',
+        ].join('\n'),
+        listColumn: false,
+        sortOrder: 83,
+      }),
+      // 4.1/4.4: what the purchase section completes before the order is
+      // issued — the pre-issue remarks, and the name of the person issuing
+      // the order, typed before the status leaves Draft.
+      f('remarks', 'Remarks', 'text', {
+        listColumn: false,
+        sortOrder: 84,
+      }),
+      f('issuedBy', 'Issued by', 'text', {
+        listColumn: false,
+        sortOrder: 85,
+      }),
+      // 6.2: the date the order is issued — recorded with the status
+      // change, locked with the issued entries.
+      f('issuedOn', 'Issued on', 'date', {
+        listColumn: true,
+        align: 'right',
+        sortOrder: 86,
       }),
     ],
   },
@@ -722,7 +817,9 @@ f('serviceLine', 'Service line', 'select', {
       f('dueDate', 'Quotation due', 'date', { listColumn: true, sortOrder: 50 }),
       f('boqRef', 'BOQ reference', 'text', { listColumn: false, sortOrder: 60 }),
       f('status', 'Status', 'status', {
-        options: ['Not yet issued', 'RFQ issued', 'Awaiting offers', 'Offers received', 'Technical evaluation', 'Commercial evaluation', 'PO placed', 'Closed'],
+        // 6.2: when the L1 PO for this RFQ is issued, the RFQ shows
+        // Awarded — the items are marked as awarded to that vendor.
+        options: ['Not yet issued', 'RFQ issued', 'Awaiting offers', 'Offers received', 'Technical evaluation', 'Commercial evaluation', 'PO placed', 'Awarded', 'Closed'],
         required: true, defaultValue: 'Not yet issued', align: 'right', listColumn: true, sortOrder: 70,
       }),
       f('remarks', 'Remarks', 'text', { listColumn: false, sortOrder: 80 }),
@@ -924,6 +1021,13 @@ f('serviceLine', 'Service line', 'select', {
       f('rank', 'Rank', 'text', { listColumn: false, sortOrder: 18 }),
       f('poRef', 'PO reference', 'text', { listColumn: false, sortOrder: 19 }),
       f('remarks', 'Remarks', 'text', { listColumn: false, sortOrder: 20 }),
+      // 6.2: the award is live (Awarded) while the order stands — it is
+      // marked on issue, cancelled on cancel or reopen-to-draft, and
+      // re-marked when the order is issued again.
+      f('status', 'Award status', 'status', {
+        options: ['Awarded', 'Cancelled'],
+        required: true, defaultValue: 'Awarded', align: 'right', listColumn: false, sortOrder: 21,
+      }),
     ],
   },
 
@@ -1091,6 +1195,9 @@ f('serviceLine', 'Service line', 'select', {
         options: ['Equipment', 'Material', 'Services', 'Construction', 'IT/Instrumentation', 'Mixed'],
         required: true, listColumn: true, sortOrder: 20,
       }),
+      // 4.1: the registered address the purchase section lifts onto the PO
+      // draft before issue.
+      f('address', 'Address', 'text', { listColumn: false, sortOrder: 25 }),
       f('contact', 'Contact', 'text', { listColumn: true, sortOrder: 30 }),
       f('rating', 'Performance rating', 'select', {
         options: ['Excellent', 'Good', 'Average', 'Poor', 'Critical'],
@@ -1132,6 +1239,44 @@ f('serviceLine', 'Service line', 'select', {
       f('status', 'Status', 'status', {
         options: ['Draft', 'Finance verified', 'Procurement Head approved', 'Active', 'Blacklisted'],
         required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 90,
+      }),
+    ],
+  },
+
+  // 4.1: "Our company GSTIN is entered once under Company and project in
+  // the Print and export tab and appears on every PO." The company row is
+  // written once there and read onto every PO print; it is not a
+  // project-scoped register.
+  {
+    key: 'company_profile',
+    label: 'Company profile',
+    description:
+      'The company identity printed on issue documents. The GSTIN is entered once under Company and project in the Print and export tab; it rides on every PO print.',
+    permissionModule: 'procurement',
+    suite: 'epc',
+    icon: 'building',
+    refPrefix: 'COP',
+    titleField: 'company',
+    fields: [
+      f('company', 'Company', 'text', {
+        required: true,
+        listColumn: true,
+        sortOrder: 10,
+      }),
+      f('gstNo', 'Company GSTIN', 'text', {
+        listColumn: true,
+        sortOrder: 20,
+      }),
+      f('address', 'Registered address', 'text', {
+        listColumn: false,
+        sortOrder: 30,
+      }),
+      f('defaultTerms', 'Default terms', 'textarea', {
+        // 5.3(e): "Save these as default terms" writes the present clause
+        // list here; every new PO draft starts from it. Orders already
+        // made keep their own copy and are not changed.
+        listColumn: false,
+        sortOrder: 40,
       }),
     ],
   },
@@ -1443,10 +1588,9 @@ f('serviceLine', 'Service line', 'select', {
     suite: 'epc',
     icon: 'clipboard',
     refPrefix: 'DSR',
-    titleField: 'activity',
+    titleField: '',
     fields: [
       f('date', 'Date', 'date', { required: true, listColumn: true, sortOrder: 10 }),
-      f('activity', 'Activity', 'text', { required: true, listColumn: true, sortOrder: 20 }),
       // Client log: the DSR is also part of the activity/task plan. The task
       // list supports unlimited depth — the first three columns are the
       // Main / Sub / Activity chain (any level), and every row can carry its
