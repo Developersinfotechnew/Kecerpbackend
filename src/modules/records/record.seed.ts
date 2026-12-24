@@ -69,6 +69,17 @@ function f(
  */
 const VERIF_WORDS = ['Pending Verification', 'Verified', 'Rejected'];
 
+/**
+ * CR-31: the KEC employee roster the onboarding file's "KEC employee" and
+ * "Project managing team" pick from — both as multi-picks (multiSelect).
+ * The names are a small editable placeholder set: the client will hand over
+ * the real roster and this list is swapped for it, no UI change needed.
+ */
+const KEC_EMPLOYEE_ROSTER = [
+  'K. Srinivasan', 'A. Meera', 'R. Kumar',
+  'S. Deepak', 'V. Lakshmi', 'M. Farhan',
+];
+
 export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
   {
     // CR-08: the single record of what the client approved, when, by whom and
@@ -3393,7 +3404,7 @@ f('serviceLine', 'Service line', 'select', {
     key: 'client_onboarding',
     label: 'Client onboarding & KYC profile',
     description:
-      'CR-31 + FRD Module 01 (client meeting 20-11-2026): the KYC file header. Unique numerical file code, year of acquiring the client, the auto-concatenated KEC/FileCode/Year file number, the client and organization names, the entity category, onboarding and introduction details, the individual KYC document statuses with independent verification, and the proprietor/partner/director list with their personal contacts, PAN, address proofs and photos.',
+      'CR-31 + FRD Module 01 (client meeting 20-11-2026): the KYC file header. Unique numerical file code, year of onboarding the client, the auto-concatenated KEC/FileCode/Year file number, the client and organization names, the entity category, onboarding and introduction details, the individual KYC document statuses with independent verification, and the proprietor/partner/director list with their personal contacts, PAN, address proofs and photos.',
     permissionModule: 'clientkyc',
     suite: 'pmc',
     icon: 'user',
@@ -3403,11 +3414,11 @@ f('serviceLine', 'Service line', 'select', {
       f('fileCode', 'File code (numerical)', 'text', {
         required: true, listColumn: true, sortOrder: 10,
       }),
-      // The acquisition date is picked from a calendar, not typed: no free
-      // text to mistype. The file number reads KEC/FileCode/<year-of-date>
-      // from its two parts. Older rows may still hold a fiscal-year string
-      // ("2025-26"); it displays as-is until re-saved with a date.
-      f('year', 'Year of acquiring the client', 'date', {
+      // The onboarding year is a bare 4-digit year, not a calendar date: the
+      // file number reads KEC/FileCode/<year> from its two parts. Older rows
+      // may still hold a full date or a fiscal-year string ("2025-26"); a boot
+      // migration (seed-sync) rewrites those to their start year.
+      f('year', 'Year of onboarding client', 'text', {
         required: true, listColumn: true, sortOrder: 20,
       }),
       // The file number is a read view of FileCode + Year. It is not a
@@ -3439,17 +3450,16 @@ f('serviceLine', 'Service line', 'select', {
       f('onboardingDate', 'Onboarding date', 'date', { listColumn: false, sortOrder: 60 }),
       // FRD §2.2 wants a KEC-employee picker. The roster is a small editable
       // placeholder set for now — the client will hand over the real names
-      // and this options list is swapped for them (no UI change needed). The
-      // managing-team field below stays typed text (one or many names, comma
-      // separated) since the engine has no multi-select field type.
-      f('introducedBy', 'KEC employee', 'select', {
-        options: [
-          'K. Srinivasan', 'A. Meera', 'R. Kumar',
-          'S. Deepak', 'V. Lakshmi', 'M. Farhan',
-        ],
+      // and this options list is swapped for them (no UI change needed). Both
+      // the employee and the managing team are multi-picks (multiSelect):
+      // a file can carry more than one KEC employee, and the team is the
+      // same roster with more than one name picked.
+      f('introducedBy', 'KEC employee', 'multiSelect', {
+        options: KEC_EMPLOYEE_ROSTER,
         required: true, listColumn: true, sortOrder: 70,
       }),
-      f('managingTeam', 'Project managing team (KEC employees)', 'text', {
+      f('managingTeam', 'Project managing team (KEC employees)', 'multiSelect', {
+        options: KEC_EMPLOYEE_ROSTER,
         listColumn: false, sortOrder: 80,
       }),
       // One row per proprietor/partner/director. Multiple rows for

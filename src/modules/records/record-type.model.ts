@@ -22,6 +22,12 @@ export const FIELD_TYPES = [
   'percent',
   'date',
   'select',
+  /**
+   * Several chosen words in one field. The value is an array of strings;
+   * a legacy single string (or a comma-separated import cell) reads back
+   * as a list, so old rows need no rewrite.
+   */
+  'multiSelect',
   'status',
   'ref',
   'boolean',

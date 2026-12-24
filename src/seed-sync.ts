@@ -198,37 +198,32 @@ async function ensureVendorSamples(): Promise<void> {
 }
 
 /**
- * One-shot data migration: the onboarding register's "year of acquiring the
- * client" was a fiscal-year select ("2025-26") and is now a calendar date.
- * Any row still holding a fiscal-year string is rewritten to the start of
- * that financial year (April 1), so the date edit validates and the
- * KEC/FileCode/Year file number keeps reading the same year. Idempotent: a
- * converted value ("2025-04-01") no longer matches the fiscal-year shape, so
- * a later boot touches nothing.
+ * One-shot data migration: the onboarding register's "Year of onboarding the
+ * client" field was a fiscal-year select ("2025-26"), then a calendar date
+ * ("2025-04-01"), and is now a bare 4-digit year ("2025"). Any row still
+ * holding a fiscal-year string or a full date is rewritten to just the year.
+ * Idempotent: a bare "2025" does not match the "digits-dash" shape, so a
+ * later boot touches nothing.
  */
-async function migrateOnboardingYearToDates(): Promise<void> {
+async function migrateOnboardingYearToBareYears(): Promise<void> {
   const rows = await DataRecord.find({
     typeKey: 'client_onboarding',
-    'data.year': { $regex: '^\\d{4}-\\d{2,3}$' },
+    'data.year': { $regex: '^\\d{4}-' },
     deletedAt: null,
   }).exec();
   let modified = 0;
   for (const row of rows) {
-    const [startRaw, endRaw] = String(row.data.year ?? '').split('-');
-    const start = Number(startRaw);
-    const end = Number(endRaw);
-    // "2025-26" is the financial year beginning April 2025; only fiscal
-    // pairs (end === last two of start + 1) are converted, anything else is
-    // left for a human to fix.
-    if (!Number.isFinite(start) || end !== start % 100 + 1) continue;
+    // "2025-26" (fiscal pair) and "2025-04-01" (date) both read back as the
+    // leading year; anything not starting with four digits is not touched.
+    const y = String(row.data.year ?? '').slice(0, 4);
     await DataRecord.updateOne(
       { _id: row._id },
-      { $set: { 'data.year': `${start}-04-01` } },
+      { $set: { 'data.year': y } },
     ).exec();
     modified += 1;
   }
   if (modified > 0) {
-    logger.info({ modified }, 'onboarding year fiscal strings migrated to calendar dates');
+    logger.info({ modified }, 'onboarding year values normalized to bare years');
   }
 }
 
@@ -256,7 +251,7 @@ export function syncCatalogues(): Promise<void> {
         migrateDsrApprovedWord(),
         migrateDsrDciInFlightWords(),
         migratePoStatusWords(),
-        migrateOnboardingYearToDates(),
+        migrateOnboardingYearToBareYears(),
       ]);
 
       try {

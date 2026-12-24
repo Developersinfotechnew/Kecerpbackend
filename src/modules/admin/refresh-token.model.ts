@@ -52,4 +52,9 @@ const refreshTokenSchema = new Schema<IRefreshToken>(
 // The unique index on tokenHash comes from `unique: true` on the field itself.
 refreshTokenSchema.index({ userId: 1, revokedAt: 1 });
 
+// Reap documents once they pass their own expiry — without a TTL index, every
+// rotated token stays in the collection forever and the 30-day trail quietly
+// fills small (M0) Atlas clusters.
+refreshTokenSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 export const RefreshToken = model<IRefreshToken>('RefreshToken', refreshTokenSchema);

@@ -129,6 +129,8 @@ function emptyValue(field: IRecordField): unknown {
       return field.defaultValue || field.options[0] || '';
     case 'select':
       return field.defaultValue || '';
+    case 'multiSelect':
+      return [];
     default:
       return '';
   }
@@ -185,6 +187,27 @@ function coerce(field: IRecordField, raw: unknown): Coerced {
         return { value: null, error: `${field.label} must be one of: ${allowed.join(', ')}` };
       }
       return { value: s };
+    }
+
+    case 'multiSelect': {
+      // A multi-pick stores its words as an array. Legacy single-string
+      // rows (and a comma-separated Excel import cell) read back as a
+      // one-item list, so old data never 400s on the new type.
+      const list = Array.isArray(raw)
+        ? raw.map((m) => String(m).trim()).filter(Boolean)
+        : String(raw).split(',').map((s) => s.trim()).filter(Boolean);
+      if (field.required && list.length === 0) {
+        return { value: null, error: `${field.label} is required` };
+      }
+      const allowed = [...field.options, ...(field.createOptions ?? [])];
+      if (allowed.length > 0) {
+        for (const m of list) {
+          if (!allowed.includes(m)) {
+            return { value: null, error: `${field.label} must be one of: ${allowed.join(', ')}` };
+          }
+        }
+      }
+      return { value: [...new Set(list)] };
     }
 
     case 'ref': {
