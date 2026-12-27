@@ -85,15 +85,6 @@ export function validateData(
     if (!present) {
       if (partial) continue;
       if (field.required) {
-        // A required field that declares a default (a status word, a select's
-        // starting value) is filled from that default when the caller leaves
-        // it out — the declaration already says what an unstated value is.
-        // Rejecting it made a screen that omits the field fail with
-        // "Record failed validation" although a valid value was declared.
-        if (field.defaultValue) {
-          out[field.key] = emptyValue(field);
-          continue;
-        }
         problems[field.key] = `${field.label} is required`;
         continue;
       }
