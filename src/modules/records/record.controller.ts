@@ -316,11 +316,32 @@ export async function createRecordsBulkController(req: Request, res: Response): 
 
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i] as Record<string, unknown>;
-    const record = await createRecord(
-      type,
-      { ...(typeof row === 'object' && row !== null ? row : {}), projectId: body.projectId },
-      actor,
-    );
+    const isObj = typeof row === 'object' && row !== null && !Array.isArray(row);
+    // Two row shapes reach this route. The planner sends `{ data: {...} }`
+    // (the single-create shape). Every other caller — the QUOTE grid, the
+    // BOQ sample loader, the Excel importer — sends the field map flat:
+    // `{ rfqRef, boqRef, vendor, ... }`. `createRecord` reads `input.data`,
+    // so a flat row was validated as an empty payload and every required
+    // field failed with "Record failed validation". Wrap the flat shape
+    // (and only that one) in `data` so both spellings work.
+    const payload = isObj && 'data' in row && typeof row.data === 'object' && row.data !== null
+      ? { ...row, projectId: body.projectId }
+      : { data: isObj ? row : {}, projectId: body.projectId };
+    let record;
+    try {
+      record = await createRecord(type, payload, actor);
+    } catch (err) {
+      // Name the offending row so the operator can go to it in the sheet.
+      if (err && typeof err === 'object' && (err as { details?: unknown }).details) {
+        const d = (err as { details?: Record<string, unknown> }).details as Record<string, unknown>;
+        if (typeof d === 'object' && d !== null && !Array.isArray(d)) {
+          const named = { ...d, row: `Row ${i + 1}` };
+          const e = err as { details?: unknown };
+          e.details = named;
+        }
+      }
+      throw err;
+    }
     const approvalId = await startApprovalForRecord(record, type.key, actor.id, actor.email);
     if (approvalId) {
       record.data.approvalId = approvalId;

@@ -126,3 +126,39 @@ test('oversized name and mimetype are truncated, not rejected', () => {
   assert.equal(out.attachment.name.length, 200);
   assert.equal(out.attachment.mimetype.length, 120);
 });
+
+test('a required field with a declared default is filled, not rejected', () => {
+  // award_lines.status is required with defaultValue 'Awarded'. A screen that
+  // omits it (comparative statement "Award to" dropdown) used to fail the
+  // whole create with "Record failed validation".
+  const withDefault = {
+    ...TYPE,
+    fields: [
+      ...TYPE.fields,
+      {
+        key: 'status',
+        label: 'Award status',
+        type: 'status',
+        required: true,
+        options: ['Awarded', 'Cancelled'],
+        refType: '',
+        align: 'right',
+        listColumn: false,
+        defaultValue: 'Awarded',
+        sortOrder: 90,
+      },
+    ],
+  };
+  const out = validateData(withDefault, { title: 'Award' }, { partial: false });
+  assert.equal(out.status, 'Awarded');
+});
+
+test('a required field with no default is still rejected', () => {
+  try {
+    validateData(TYPE, {}, { partial: false });
+    assert.fail('expected validateData to throw');
+  } catch (err) {
+    assert.equal(err.code, 'VALIDATION_FAILED');
+    assert.equal(err.details.title, 'Document is required');
+  }
+});
