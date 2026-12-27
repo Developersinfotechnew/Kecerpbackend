@@ -3542,6 +3542,17 @@ f('serviceLine', 'Service line', 'select', {
       // written FRD's cases (reason for non-submission, Not required,
       // missing information, rejected documents, clarifications needed).
       f('docRemarks', 'Document remarks', 'textarea', { listColumn: false, sortOrder: 107 }),
+      // CR-31: the KYC header enters the same commercial / CEO chain as the
+      // legacy onboarding register. Returned stays editable for rework;
+      // Approved is written only after its Client master exists.
+      f('status', 'Status', 'status', {
+        options: ['Raised', 'Under approval', 'Returned', 'Approved', 'Rejected'],
+        required: true,
+        defaultValue: 'Raised',
+        align: 'right',
+        listColumn: true,
+        sortOrder: 108,
+      }),
     ],
   },
 

@@ -1,0 +1,17 @@
+import mongoose from 'mongoose';
+import fs from 'node:fs';
+const env = fs.readFileSync('./.env', 'utf8');
+const m = /^MONGO_URI=(.+)$/m.exec(env);
+await mongoose.connect(m[1].trim(), { serverSelectionTimeoutMS: 20000 });
+const db = mongoose.connection.db;
+const inst = await db.collection('approval_instances').find({ entityId: { $in: ['CKY-0010','CKY-0011'] } }).toArray();
+for (const i of inst) console.log(JSON.stringify({ entity: i.entity, entityId: i.entityId, workflowKey: i.workflowKey, status: i.status, currentStep: i.currentStep, totalSteps: i.totalSteps, amount: i.amount, awaitingUser: i.awaitingUser, projectId: i.projectId, deletedAt: i.deletedAt, actions: (i.actions||[]).map(a => ({step:a.stepOrder, role:a.role, action:a.action, by:a.actorEmail})) }));
+const wfs = await db.collection('workflows').find({ isActive: true, deletedAt: null }).project({ key: 1 }).toArray();
+console.log('active workflows:', wfs.map(w=>w.key).join(','));
+const pending = await db.collection('approval_instances').find({ status: 'pending', awaitingUser: null }).project({ workflowKey: 1, entity: 1, currentStep: 1 }).toArray();
+const byKey = {};
+for (const p of pending) byKey[p.workflowKey] = (byKey[p.workflowKey]||0)+1;
+console.log('pending by workflowKey:', JSON.stringify(byKey));
+const activeKeys = new Set(wfs.map(w=>w.key));
+console.log('pending whose workflowKey is NOT active/defined:', pending.filter(p=>!activeKeys.has(p.workflowKey)).length);
+await mongoose.disconnect();

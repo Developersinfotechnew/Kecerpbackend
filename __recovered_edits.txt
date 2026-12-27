@@ -1,0 +1,949 @@
+##### 2026-12-27T19:52:52.827Z
+===== 2026-12-27T17:18:08.229Z G:\kec-erp\backend\src\modules\records\approval-trigger.ts 
+--- OLD ---
+    if (result.id && typeKey === 'onboarding') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
+      await record.save();
+    }
+--- NEW ---
+    if (result.id && (typeKey === 'onboarding' || typeKey === 'client_onboarding')) {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
+      await record.save();
+    }
+
+===== 2026-12-27T17:18:08.679Z G:\kec-erp\backend\src\modules\records\approval-trigger.ts 
+--- OLD ---
+  } else if (result.id && typeKey === 'onboarding') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Under approval' } },
+    ).exec();
+--- NEW ---
+  } else if (result.id && (typeKey === 'onboarding' || typeKey === 'client_onboarding')) {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Under approval' } },
+    ).exec();
+
+===== 2026-12-27T17:18:35.495Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+import { User } from '../admin/user.model.js';
+import { Project } from '../project/project.model.js';
+--- NEW ---
+import { User } from '../admin/user.model.js';
+import { Client } from '../admin/client.model.js';
+import { Project } from '../project/project.model.js';
+
+===== 2026-12-27T17:18:36.658Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'onboarding') {
+        try {
+          await runOnboardingCreate(instance, {
+            id: String(input.actorId),
+            email: input.actorEmail,
+            name: input.actorName ?? '',
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'onboarding auto-create failed',
+          );
+        }
+      }
+--- NEW ---
+      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'onboarding') {
+        try {
+          await runOnboardingCreate(instance, {
+            id: String(input.actorId),
+            email: input.actorEmail,
+            name: input.actorName ?? '',
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'onboarding auto-create failed',
+          );
+        }
+      }
+
+      // CR-31: client KYC onboarding approval. The same Compliance -> CEO
+      // chain runs on the client_onboarding register; completing it creates
+      // the Client master from the KYC row's clientName / orgName so the
+      // client shows in the project wizard dropdown. Never throws into the
+      // act path: a failure logs and the row stays for a manual retry.
+      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'client_onboarding') {
+        try {
+          await runClientOnboardingCreate(instance, {
+            id: String(input.actorId),
+            email: input.actorEmail,
+            name: input.actorName ?? '',
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'client onboarding auto-create failed',
+          );
+        }
+      }
+
+===== 2026-12-27T17:18:39.533Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+/**
+ * CR-25: read the approved scope_change row and rewrite the target project's
+--- NEW ---
+/**
+ * CR-31: read the approved client_onboarding (KYC) row and create the Client
+ * master from its clientName / orgName so the client shows in the project
+ * wizard dropdown. Same shape as the vendor onboarding hook: the row flips
+ * to Approved only when the master row actually landed, so a failed create
+ * is visible and retryable. A client already in the master (same name, any
+ * case) is linked, not duplicated.
+ */
+async function runClientOnboardingCreate(
+  instance: { entity: string; entityId: string },
+  actor: { id: string; email: string; name: string },
+): Promise<void> {
+  const row = await DataRecord.findOne({
+    typeKey: instance.entity,
+    ref: instance.entityId,
+    deletedAt: null,
+  }).exec();
+  if (!row) return;
+
+  const data = row.data as Record<string, unknown>;
+  const clientName = String(data.clientName ?? '').trim();
+  const orgName = String(data.orgName ?? '').trim();
+  const name = clientName || orgName;
+  if (!name) {
+    logger.warn({ ref: row.ref }, 'client onboarding row has no client name, no Client master created');
+    return;
+  }
+
+  // Same name (any case) already in the master wins: link, do not duplicate.
+  const existing = await Client.findOne({
+    name: new RegExp(`^${escapeRegExp(name)}$`, 'i'),
+    deletedAt: null,
+  }).exec();
+
+  let client = existing;
+  if (!client) {
+    // The KYC file's person table becomes the client's named contacts. The
+    // KYC file carries no service selection, so services stays empty; an
+    // admin ticks the client's service lines on the Clients page.
+    const persons = Array.isArray(data.persons) ? (data.persons as Array<Record<string, unknown>>) : [];
+    const contacts = persons
+      .map((p) => ({
+        name: String(p.name ?? '').trim(),
+        designation: String(p.role ?? '').trim(),
+        email:
+          String(p.emailIds ?? '')
+            .split(/[,\s;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)[0]
+            ?.toLowerCase() ?? '',
+        mobile:
+          String(p.contactNumbers ?? '')
+            .split(/[,\s;/]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)[0] ?? '',
+        approverLevel: 'Other' as const,
+      }))
+      .filter((c) => c.name);
+    const first = contacts[0];
+
+    client = await Client.create({
+      code: await uniqueClientCode(name),
+      name,
+      plant: '',
+      services: [],
+      contacts,
+      contactName: first?.name ?? '',
+      contactEmail: first?.email ?? String(data.orgEmail ?? '').trim().toLowerCase(),
+      contactPhone: first?.mobile ?? String(data.orgMobile ?? '').trim(),
+      externalRef: '',
+      isActive: true,
+    });
+
+    logger.info(
+      { ref: row.ref, client: String(client._id), code: client.code, actor: actor.email },
+      'Client master created from client onboarding approval',
+    );
+  }
+
+  row.data = {
+    ...(row.data as Record<string, unknown>),
+    status: 'Approved',
+    createdClientId: String(client._id),
+  };
+  row.clientId = client._id;
+  row.markModified('data');
+  await row.save();
+}
+
+/** Escapes a literal string for use inside a RegExp. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Short uppercase client code from a name — same rule the Clients admin uses. */
+function deriveClientCode(name: string): string {
+  const words = name
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !['pvt', 'ltd', 'llp', 'the'].includes(w.toLowerCase()));
+  const head = (words[0] ?? name.replace(/[^a-zA-Z0-9]/g, '')).toUpperCase();
+  return head.slice(0, 24) || 'CLIENT';
+}
+
+/** The derived code, suffixed -2, -3 ... when the unique code index is taken. */
+async function uniqueClientCode(name: string): Promise<string> {
+  const base = deriveClientCode(name);
+  let candidate = base;
+  let n = 1;
+  // The code index is unique across soft-deleted rows too, so check every row.
+  while (await Client.exists({ code: candidate })) {
+    n += 1;
+    candidate = `${base}-${n}`;
+  }
+  return candidate;
+}
+
+/**
+ * CR-25: read the approved scope_change row and rewrite the target project's
+
+===== 2026-12-27T17:18:44.802Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+    // Client onboarding (commercial verification -> CEO approval). The row's
+    // own words are Raised / Under approval / Approved / Rejected. The
+    // auto-create-project hook on chain completion is separate and already
+    // in act(); this sync is what flips the row itself.
+    'onboarding',
+--- NEW ---
+    // Client onboarding (commercial verification -> CEO approval). The row's
+    // own words are Raised / Under approval / Approved / Rejected. The
+    // auto-create-project hook on chain completion is separate and already
+    // in act(); this sync is what flips the row itself.
+    'onboarding',
+    // CR-31: the client KYC file runs the same onboarding_approval chain.
+    // Its approval hook (act()) creates the Client master; this sync covers
+    // the rejection and return outcomes the hook does not see.
+    'client_onboarding',
+
+===== 2026-12-27T17:18:46.438Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+  if (instance.entity === 'onboarding' || instance.entity === 'vendor_onboarding') {
+    const onboardingMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Under approval',
+    };
+    const onboardingStatus = onboardingMap[outcome] ?? 'Under approval';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': onboardingStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'onboarding status sync failed',
+      );
+    }
+    return;
+  }
+--- NEW ---
+  if (instance.entity === 'onboarding' || instance.entity === 'vendor_onboarding') {
+    const onboardingMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Under approval',
+    };
+    const onboardingStatus = onboardingMap[outcome] ?? 'Under approval';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': onboardingStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'onboarding status sync failed',
+      );
+    }
+    return;
+  }
+
+  // CR-31: the client KYC file (client_onboarding) shares the same chain
+  // words, but a return must read Returned (not Under approval) so the
+  // register keeps Edit on the row for the compliance user to fix and
+  // resubmit. Approval already flips the row via runClientOnboardingCreate
+  // (the Client master create is what the flip is gated on); the approved
+  // word here is the safety net when that hook found the row already linked.
+  if (instance.entity === 'client_onboarding') {
+    const kycMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Returned',
+    };
+    const kycStatus = kycMap[outcome] ?? 'Under approval';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': kycStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'client onboarding status sync failed',
+      );
+    }
+    return;
+  }
+
+===== 2026-12-27T17:18:46.827Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+  if (
+    instance.status === 'pending' &&
+    ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(instance.entity)
+  ) {
+--- NEW ---
+  if (
+    instance.status === 'pending' &&
+    ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(instance.entity)
+  ) {
+
+##### 2026-12-27T19:57:45.969Z
+===== 2026-12-27T17:18:08.229Z G:\kec-erp\backend\src\modules\records\approval-trigger.ts 
+--- OLD ---
+    if (result.id && typeKey === 'onboarding') {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
+      await record.save();
+    }
+--- NEW ---
+    if (result.id && (typeKey === 'onboarding' || typeKey === 'client_onboarding')) {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
+      await record.save();
+    }
+
+===== 2026-12-27T17:18:08.679Z G:\kec-erp\backend\src\modules\records\approval-trigger.ts 
+--- OLD ---
+  } else if (result.id && typeKey === 'onboarding') {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Under approval' } },
+    ).exec();
+--- NEW ---
+  } else if (result.id && (typeKey === 'onboarding' || typeKey === 'client_onboarding')) {
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Under approval' } },
+    ).exec();
+
+===== 2026-12-27T17:18:35.495Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+import { User } from '../admin/user.model.js';
+import { Project } from '../project/project.model.js';
+--- NEW ---
+import { User } from '../admin/user.model.js';
+import { Client } from '../admin/client.model.js';
+import { Project } from '../project/project.model.js';
+
+===== 2026-12-27T17:18:36.658Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'onboarding') {
+        try {
+          await runOnboardingCreate(instance, {
+            id: String(input.actorId),
+            email: input.actorEmail,
+            name: input.actorName ?? '',
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'onboarding auto-create failed',
+          );
+        }
+      }
+--- NEW ---
+      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'onboarding') {
+        try {
+          await runOnboardingCreate(instance, {
+            id: String(input.actorId),
+            email: input.actorEmail,
+            name: input.actorName ?? '',
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'onboarding auto-create failed',
+          );
+        }
+      }
+
+      // CR-31: client KYC onboarding approval. The same Compliance -> CEO
+      // chain runs on the client_onboarding register; completing it creates
+      // the Client master from the KYC row's clientName / orgName so the
+      // client shows in the project wizard dropdown. Never throws into the
+      // act path: a failure logs and the row stays for a manual retry.
+      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'client_onboarding') {
+        try {
+          await runClientOnboardingCreate(instance, {
+            id: String(input.actorId),
+            email: input.actorEmail,
+            name: input.actorName ?? '',
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'client onboarding auto-create failed',
+          );
+        }
+      }
+
+===== 2026-12-27T17:18:39.533Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+/**
+ * CR-25: read the approved scope_change row and rewrite the target project's
+--- NEW ---
+/**
+ * CR-31: read the approved client_onboarding (KYC) row and create the Client
+ * master from its clientName / orgName so the client shows in the project
+ * wizard dropdown. Same shape as the vendor onboarding hook: the row flips
+ * to Approved only when the master row actually landed, so a failed create
+ * is visible and retryable. A client already in the master (same name, any
+ * case) is linked, not duplicated.
+ */
+async function runClientOnboardingCreate(
+  instance: { entity: string; entityId: string },
+  actor: { id: string; email: string; name: string },
+): Promise<void> {
+  const row = await DataRecord.findOne({
+    typeKey: instance.entity,
+    ref: instance.entityId,
+    deletedAt: null,
+  }).exec();
+  if (!row) return;
+
+  const data = row.data as Record<string, unknown>;
+  const clientName = String(data.clientName ?? '').trim();
+  const orgName = String(data.orgName ?? '').trim();
+  const name = clientName || orgName;
+  if (!name) {
+    logger.warn({ ref: row.ref }, 'client onboarding row has no client name, no Client master created');
+    return;
+  }
+
+  // Same name (any case) already in the master wins: link, do not duplicate.
+  const existing = await Client.findOne({
+    name: new RegExp(`^${escapeRegExp(name)}$`, 'i'),
+    deletedAt: null,
+  }).exec();
+
+  let client = existing;
+  if (!client) {
+    // The KYC file's person table becomes the client's named contacts. The
+    // KYC file carries no service selection, so services stays empty; an
+    // admin ticks the client's service lines on the Clients page.
+    const persons = Array.isArray(data.persons) ? (data.persons as Array<Record<string, unknown>>) : [];
+    const contacts = persons
+      .map((p) => ({
+        name: String(p.name ?? '').trim(),
+        designation: String(p.role ?? '').trim(),
+        email:
+          String(p.emailIds ?? '')
+            .split(/[,\s;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)[0]
+            ?.toLowerCase() ?? '',
+        mobile:
+          String(p.contactNumbers ?? '')
+            .split(/[,\s;/]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)[0] ?? '',
+        approverLevel: 'Other' as const,
+      }))
+      .filter((c) => c.name);
+    const first = contacts[0];
+
+    client = await Client.create({
+      code: await uniqueClientCode(name),
+      name,
+      plant: '',
+      services: [],
+      contacts,
+      contactName: first?.name ?? '',
+      contactEmail: first?.email ?? String(data.orgEmail ?? '').trim().toLowerCase(),
+      contactPhone: first?.mobile ?? String(data.orgMobile ?? '').trim(),
+      externalRef: '',
+      isActive: true,
+    });
+
+    logger.info(
+      { ref: row.ref, client: String(client._id), code: client.code, actor: actor.email },
+      'Client master created from client onboarding approval',
+    );
+  }
+
+  row.data = {
+    ...(row.data as Record<string, unknown>),
+    status: 'Approved',
+    createdClientId: String(client._id),
+  };
+  row.clientId = client._id;
+  row.markModified('data');
+  await row.save();
+}
+
+/** Escapes a literal string for use inside a RegExp. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Short uppercase client code from a name — same rule the Clients admin uses. */
+function deriveClientCode(name: string): string {
+  const words = name
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !['pvt', 'ltd', 'llp', 'the'].includes(w.toLowerCase()));
+  const head = (words[0] ?? name.replace(/[^a-zA-Z0-9]/g, '')).toUpperCase();
+  return head.slice(0, 24) || 'CLIENT';
+}
+
+/** The derived code, suffixed -2, -3 ... when the unique code index is taken. */
+async function uniqueClientCode(name: string): Promise<string> {
+  const base = deriveClientCode(name);
+=== ls /tmp
+total 24562
+drwxr-xr-x 1 welcome 197121       0 Dec 28 01:27 .
+drwxr-xr-x 1 welcome 197121       0 Dec 14 12:31 ..
+-rw-r--r-- 1 welcome 197121      53 Dec 12 12:48 .ses
+-rw-r--r-- 1 welcome 197121    9147 Dec 26 17:06 0e7a48bd-4570-4bcb-b1af-ee3f1ccbae7a.tmp
+-rw-r--r-- 1 welcome 197121   22830 Dec 27 01:28 104fb6f7-ee92-4f7b-a2fc-17a50e1ed2a8.tmp
+-rw-r--r-- 1 welcome 197121       0 Dec 28 01:27 189d4cfc-8638-4bec-86ce-d953f2f73f51.tmp
+-rw-r--r-- 1 welcome 197121  525704 Dec 28 01:18 1f60e65c-c851-417d-b15f-c60023d11d52.tmp
+-rw-r--r-- 1 welcome 197121   25070 Dec 27 21:26 2262ed4d-2470-4fb4-a21a-89ce0935710f.tmp
+-rw-r--r-- 1 welcome 197121       0 Dec 27 07:54 2dc17557-ac9f-4294-858d-5923b7c1beb8.tmp
+-rw-r--r-- 1 welcome 197121       0 Dec 27 20:31 388224f0-6630-47a3-a656-6947f91f6162.tmp
+-rw-r--r-- 1 welcome 197121       0 Dec 28 01:27 479f30ff-00ba-4bac-988a-843e33f9d799.tmp
+-rw-r--r-- 1 welcome 197121    5404 Dec 27 22:42 4a63425f-820a-412d-b853-3072ebaa5f3d.tmp
+-rw-r--r-- 1 welcome 197121    6445 Dec 27 02:28 57231550-9c79-4721-8544-3ebed8999e92.tmp
+-rw-r--r-- 1 welcome 197121       0 Dec 27 20:31 5bd8c3f9-fa7b-46bb-a94c-45059795057f.tmp
+-rw-r--r-- 1 welcome 197121   10724 Dec 26 17:05 5cac2419-abb4-4555-a762-2be5630ec382.tmp
+-rw-r--r-- 1 welcome 197121       0 Dec 26 15:11 66eb0cf5-10da-41b6-bb9d-c91e59ac2c87.tmp
+-rw-r--r-- 1 welcome 197121   35706 Dec 27 20:45 6e9dfaba-3394-433b-8085-fbba723d559f.tmp
+-rw-r--r-- 1 welcome 197121    7760 Dec 27 01:48 72255440-bfa2-4584-850d-91892b7f1cdc.tmp
+-rw-r--r-- 1 welcome 197121       0 Dec 27 20:32 7bc5507c-24fc-40a2-a99a-6d2d3d05b2c7.tmp
+-rw-r--r-- 1 welcome 197121  272951 Dec 27 01:48 7e6b0906-0204-4b54-97f3-9df26b4290b0.tmp
+-rw-r--r-- 1 welcome 197121       0 Dec 26 15:04 8e45214a-c667-4fb1-beb8-2dbd62b2fa12.tmp
+-rw-r--r-- 1 welcome 197121    5404 Dec 28 01:23 9026262d-7d4e-44b1-a0e5-2a0e6772c150.tmp
+-rw-r--r-- 1 welcome 197121    6578 Dec 27 19:43 97f8109d-ad4e-4db4-8a00-eedb76c7e179.tmp
+-rw-r--r-- 1 welcome 197121 5223641 Dec 26 10:30 9fe77698-e32a-48b1-8cd9-61f366a03f5c.tmp
+-rw-r--r-- 1 welcome 197121  285478 Dec 28 01:04 OptaneIconOverlay.ico
+-rw-r--r-- 1 welcome 197121 1869342 Dec 20 16:12 Setup Log 2026-12-19 #001.txt
+-rw-r--r-- 1 welcome 197121 2186856 Dec 21 02:56 Setup Log 2026-12-20 #001.txt
+drwxr-xr-x 1 welcome 197121       0 Dec 21 13:34 WinGet
+-rw-r--r-- 1 welcome 197121     730 Dec 28 00:53 __diag_audit.mjs
+
+##### 2026-12-27T19:58:18.995Z
+len 11701
+// the rejection and return outcomes the hook does not see.
+    'client_onboarding',
+
+===== 2026-12-27T17:18:46.438Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+  if (instance.entity === 'onboarding' || instance.entity === 'vendor_onboarding') {
+    const onboardingMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Under approval',
+    };
+    const onboardingStatus = onboardingMap[outcome] ?? 'Under approval';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': onboardingStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'onboarding status sync failed',
+      );
+    }
+    return;
+  }
+--- NEW ---
+  if (instance.entity === 'onboarding' || instance.entity === 'vendor_onboarding') {
+    const onboardingMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Under approval',
+    };
+    const onboardingStatus = onboardingMap[outcome] ?? 'Under approval';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': onboardingStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'onboarding status sync failed',
+      );
+    }
+    return;
+  }
+
+  // CR-31: the client KYC file (client_onboarding) shares the same chain
+  // words, but a return must read Returned (not Under approval) so the
+  // register keeps Edit on the row for the compliance user to fix and
+  // resubmit. Approval already flips the row via runClientOnboardingCreate
+  // (the Client master create is what the flip is gated on); the approved
+  // word here is the safety net when that hook found the row already linked.
+  if (instance.entity === 'client_onboarding') {
+    const kycMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Returned',
+    };
+    const kycStatus = kycMap[outcome] ?? 'Under approval';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': kycStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'client onboarding status sync failed',
+      );
+    }
+    return;
+  }
+
+===== 2026-12-27T17:18:46.827Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+--- OLD ---
+  if (
+    instance.status === 'pending' &&
+    ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(instance.entity)
+  ) {
+--- NEW ---
+  if (
+    instance.status === 'pending' &&
+    ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(instance.entity)
+  ) {
+
+##### 2026-12-27T19:59:22.408Z
+1	
+2	===== 2026-12-27T17:18:08.229Z G:\kec-erp\backend\src\modules\records\approval-trigger.ts 
+3	--- OLD ---
+4	    if (result.id && typeKey === 'onboarding') {
+5	      record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
+6	      await record.save();
+7	    }
+8	--- NEW ---
+9	    if (result.id && (typeKey === 'onboarding' || typeKey === 'client_onboarding')) {
+10	      record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
+11	      await record.save();
+12	    }
+13	
+14	===== 2026-12-27T17:18:08.679Z G:\kec-erp\backend\src\modules\records\approval-trigger.ts 
+15	--- OLD ---
+16	  } else if (result.id && typeKey === 'onboarding') {
+17	    await DataRecord.updateOne(
+18	      { typeKey, ref: record.ref, deletedAt: null },
+19	      { $set: { 'data.status': 'Under approval' } },
+20	    ).exec();
+21	--- NEW ---
+22	  } else if (result.id && (typeKey === 'onboarding' || typeKey === 'client_onboarding')) {
+23	    await DataRecord.updateOne(
+24	      { typeKey, ref: record.ref, deletedAt: null },
+25	      { $set: { 'data.status': 'Under approval' } },
+26	    ).exec();
+27	
+28	===== 2026-12-27T17:18:35.495Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+29	--- OLD ---
+30	import { User } from '../admin/user.model.js';
+31	import { Project } from '../project/project.model.js';
+32	--- NEW ---
+33	import { User } from '../admin/user.model.js';
+34	import { Client } from '../admin/client.model.js';
+35	import { Project } from '../project/project.model.js';
+36	
+37	===== 2026-12-27T17:18:36.658Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+38	--- OLD ---
+39	      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'onboarding') {
+40	        try {
+41	          await runOnboardingCreate(instance, {
+42	            id: String(input.actorId),
+43	            email: input.actorEmail,
+44	            name: input.actorName ?? '',
+45	          });
+46	        } catch (err) {
+47	          logger.warn(
+48	            { instance: String(instance._id), err: String(err) },
+49	            'onboarding auto-create failed',
+50	          );
+51	        }
+52	      }
+53	--- NEW ---
+54	      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'onboarding') {
+55	        try {
+56	          await runOnboardingCreate(instance, {
+57	            id: String(input.actorId),
+58	            email: input.actorEmail,
+59	            name: input.actorName ?? '',
+60	          });
+61	        } catch (err) {
+62	          logger.warn(
+63	            { instance: String(instance._id), err: String(err) },
+64	            'onboarding auto-create failed',
+65	          );
+66	        }
+67	      }
+68	
+69	      // CR-31: client KYC onboarding approval. The same Compliance -> CEO
+70	      // chain runs on the client_onboarding register; completing it creates
+71	      // the Client master from the KYC row's clientName / orgName so the
+72	      // client shows in the project wizard dropdown. Never throws into the
+73	      // act path: a failure logs and the row stays for a manual retry.
+74	      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'client_onboarding') {
+75	        try {
+76	          await runClientOnboardingCreate(instance, {
+77	            id: String(input.actorId),
+78	            email: input.actorEmail,
+79	            name: input.actorName ?? '',
+80	          });
+81	        } catch (err) {
+82	          logger.warn(
+83	            { instance: String(instance._id), err: String(err) },
+84	            'client onboarding auto-create failed',
+85	          );
+86	        }
+87	      }
+88	
+89	===== 2026-12-27T17:18:39.533Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+90	--- OLD ---
+91	/**
+92	 * CR-25: read the approved scope_change row and rewrite the target project's
+93	--- NEW ---
+94	/**
+95	 * CR-31: read the approved client_onboarding (KYC) row and create the Client
+96	 * master from its clientName / orgName so the client shows in the project
+97	 * wizard dropdown. Same shape as the vendor onboarding hook: the row flips
+98	 * to Approved only when the master row actually landed, so a failed create
+99	 * is visible and retryable. A client already in the master (same name, any
+100	 * case) is linked, not duplicated.
+101	 */
+102	async function runClientOnboardingCreate(
+103	  instance: { entity: string; entityId: string },
+104	  actor: { id: string; email: string; name: string },
+105	): Promise<void> {
+106	  const row = await DataRecord.findOne({
+107	    typeKey: instance.entity,
+108	    ref: instance.entityId,
+109	    deletedAt: null,
+110	  }).exec();
+111	  if (!row) return;
+112	
+113	  const data = row.data as Record<string, unknown>;
+114	  const clientName = String(data.clientName ?? '').trim();
+115	  const orgName = String(data.orgName ?? '').trim();
+116	  const name = clientName || orgName;
+117	  if (!name) {
+118	    logger.warn({ ref: row.ref }, 'client onboarding row has no client name, no Client master created');
+119	    return;
+120	  }
+121	
+122	  // Same name (any case) already in the master wins: link, do not duplicate.
+123	  const existing = await Client.findOne({
+124	    name: new RegExp(`^${escapeRegExp(name)}$`, 'i'),
+125	    deletedAt: null,
+126	  }).exec();
+127	
+128	  let client = existing;
+129	  if (!client) {
+130	    // The KYC file's person table becomes the client's named contacts. The
+131	    // KYC file carries no service selection, so services stays empty; an
+132	    // admin ticks the client's service lines on the Clients page.
+133	    const persons = Array.isArray(data.persons) ? (data.persons as Array<Record<string, unknown>>) : [];
+134	    const contacts = persons
+135	      .map((p) => ({
+136	        name: String(p.name ?? '').trim(),
+137	        designation: String(p.role ?? '').trim(),
+138	        email:
+139	          String(p.emailIds ?? '')
+140	            .split(/[,\s;]+/)
+141	            .map((s) => s.trim())
+142	            .filter(Boolean)[0]
+143	            ?.toLowerCase() ?? '',
+144	        mobile:
+145	          String(p.contactNumbers ?? '')
+146	            .split(/[,\s;/]+/)
+147	            .map((s) => s.trim())
+148	            .filter(Boolean)[0] ?? '',
+149	        approverLevel: 'Other' as const,
+150	      }))
+151	      .filter((c) => c.name);
+152	    const first = contacts[0];
+153	
+154	    client = await Client.create({
+155	      code: await uniqueClientCode(name),
+156	      name,
+157	      plant: '',
+158	      services: [],
+159	      contacts,
+160	      contactName: first?.name ?? '',
+161	      contactEmail: first?.email ?? String(data.orgEmail ?? '').trim().toLowerCase(),
+162	      contactPhone: first?.mobile ?? String(data.orgMobile ?? '').trim(),
+163	      externalRef: '',
+164	      isActive: true,
+165	    });
+166	
+167	    logger.info(
+168	      { ref: row.ref, client: String(client._id), code: client.code, actor: actor.email },
+169	      'Client master created from client onboarding approval',
+170	    );
+171	  }
+172	
+173	  row.data = {
+174	    ...(row.data as Record<string, unknown>),
+175	    status: 'Approved',
+176	    createdClientId: String(client._id),
+177	  };
+178	  row.clientId = client._id;
+179	  row.markModified('data');
+180	  await row.save();
+181	}
+182	
+183	/** Escapes a literal string for use inside a RegExp. */
+184	function escapeRegExp(value: string): string {
+185	  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+186	}
+187	
+188	/** Short uppercase client code from a name — same rule the Clients admin uses. */
+189	function deriveClientCode(name: string): string {
+190	  const words = name
+191	    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+192	    .split(/\s+/)
+193	    .filter((w) => w.length > 2 && !['pvt', 'ltd', 'llp', 'the'].includes(w.toLowerCase()));
+194	  const head = (words[0] ?? name.replace(/[^a-zA-Z0-9]/g, '')).toUpperCase();
+195	  return head.slice(0, 24) || 'CLIENT';
+196	}
+197	
+198	/** The derived code, suffixed -2, -3 ... when the unique code index is taken. */
+199	async function uniqueClientCode(name: string): Promise<string> {
+200	  const base = deriveClientCode(name);
+201	  let candidate = base;
+202	  let n = 1;
+203	  // The code index is unique across soft-deleted rows too, so check every row.
+204	  while (await Client.exists({ code: candidate })) {
+205	    n += 1;
+206	    candidate = `${base}-${n}`;
+207	  }
+208	  return candidate;
+209	}
+210	
+211	/**
+212	 * CR-25: read the approved scope_change row and rewrite the target project's
+213	
+214	===== 2026-12-27T17:18:44.802Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+215	--- OLD ---
+216	    // Client onboarding (commercial verification -> CEO approval). The row's
+217	    // own words are Raised / Under approval / Approved / Rejected. The
+218	    // auto-create-project hook on chain completion is separate and already
+219	    // in act(); this sync is what flips the row itself.
+220	    'onboarding',
+221	--- NEW ---
+222	    // Client onboarding (commercial verification -> CEO approval). The row's
+223	    // own words are Raised / Under approval / Approved / Rejected. The
+224	    // auto-create-project hook on chain completion is separate and already
+225	    // in act(); this sync is what flips the row itself.
+226	    'onboarding',
+227	    // CR-31: the client KYC file runs the same onboarding_approval chain.
+228	    // Its approval hook (act()) creates the Client master; this sync covers
+229	    // the rejection and return outcomes the hook does not see.
+230	    'client_onboarding',
+231	
+232	===== 2026-12-27T17:18:46.438Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+233	--- OLD ---
+234	  if (instance.entity === 'onboarding' || instance.entity === 'vendor_onboarding') {
+235	    const onboardingMap: Record<string, string> = {
+236	      approved: 'Approved',
+237	      rejected: 'Rejected',
+238	      returned: 'Under approval',
+239	    };
+240	    const onboardingStatus = onboardingMap[outcome] ?? 'Under approval';
+241	    try {
+242	      await DataRecord.updateOne(
+243	        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+244	        { $set: { 'data.status': onboardingStatus } },
+245	      ).exec();
+246	    } catch (err) {
+247	      logger.warn(
+248	        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+249	        'onboarding status sync failed',
+250	      );
+251	    }
+252	    return;
+253	  }
+254	--- NEW ---
+255	  if (instance.entity === 'onboarding' || instance.entity === 'vendor_onboarding') {
+256	    const onboardingMap: Record<string, string> = {
+257	      approved: 'Approved',
+258	      rejected: 'Rejected',
+259	      returned: 'Under approval',
+260	    };
+261	    const onboardingStatus = onboardingMap[outcome] ?? 'Under approval';
+262	    try {
+263	      await DataRecord.updateOne(
+264	        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+265	        { $set: { 'data.status': onboardingStatus } },
+266	      ).exec();
+267	    } catch (err) {
+268	      logger.warn(
+269	        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+270	        'onboarding status sync failed',
+271	      );
+272	    }
+273	    return;
+274	  }
+275	
+276	  // CR-31: the client KYC file (client_onboarding) shares the same chain
+277	  // words, but a return must read Returned (not Under approval) so the
+278	  // register keeps Edit on the row for the compliance user to fix and
+279	  // resubmit. Approval already flips the row via runClientOnboardingCreate
+280	  // (the Client master create is what the flip is gated on); the approved
+281	  // word here is the safety net when that hook found the row already linked.
+282	  if (instance.entity === 'client_onboarding') {
+283	    const kycMap: Record<string, string> = {
+284	      approved: 'Approved',
+285	      rejected: 'Rejected',
+286	      returned: 'Returned',
+287	    };
+288	    const kycStatus = kycMap[outcome] ?? 'Under approval';
+289	    try {
+290	      await DataRecord.updateOne(
+291	        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+292	        { $set: { 'data.status': kycStatus } },
+293	      ).exec();
+294	    } catch (err) {
+295	      logger.warn(
+296	        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+297	        'client onboarding status sync failed',
+298	      );
+299	    }
+300	    return;
+301	  }
+302	
+303	===== 2026-12-27T17:18:46.827Z G:\kec-erp\backend\src\modules\workflow\workflow.service.ts 
+304	--- OLD ---
+305	  if (
+306	    instance.status === 'pending' &&
+307	    ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(instance.entity)
+308	  ) {
+309	--- NEW ---
+310	  if (
+311	    instance.status === 'pending' &&
+312	    ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(instance.entity)
+313	  ) {
+314	

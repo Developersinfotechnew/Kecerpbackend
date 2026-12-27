@@ -1,0 +1,17 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import mongoose from 'mongoose';
+const here = path.dirname(fileURLToPath(import.meta.url));
+const uri = /^MONGO_URI=(.+)$/m.exec(fs.readFileSync(path.join(here, '.env'), 'utf8'))[1].trim();
+await mongoose.connect(uri, { serverSelectionTimeoutMS: 20000 });
+const db = mongoose.connection.db;
+console.log('record types keys with onboard:');
+for (const t of await db.collection('record_types').find({ key: /onboard|kyc/ }).project({ key: 1, label: 1, suite: 1 }).toArray()) console.log(' ', t.key, '|', t.label, '|', t.suite);
+console.log('workflows:');
+for (const w of await db.collection('workflows').find({ key: /onboard/ }).project({ key: 1, name: 1, isActive: 1, steps: 1 }).toArray()) console.log(' ', w.key, w.isActive, JSON.stringify((w.steps||[]).map(s=>({o:s.order,r:s.role,n:s.name}))));
+console.log('records counts by typeKey (onboarding/kyc):');
+for (const r of await db.collection('records').aggregate([{ $match: { typeKey: /onboard|kyc/ } }, { $group: { _id: { t: '$typeKey', d: '$deletedAt' }, n: { $sum: 1 } } }]).toArray()) console.log(' ', JSON.stringify(r));
+console.log('all instances pending/returned:');
+for (const i of await db.collection('approval_instances').find({ status: { $in: ['pending'] }, deletedAt: null }).project({ workflowKey: 1, entity: 1, entityId: 1, status: 1, currentStep: 1, totalSteps: 1, awaitingUser: 1, requestedByEmail: 1, createdAt: 1 }).toArray()) console.log(' ', JSON.stringify({ w: i.workflowKey, e: i.entity, id: i.entityId, st: i.status, step: i.currentStep + '/' + i.totalSteps, aw: !!i.awaitingUser, by: i.requestedByEmail }));
+await mongoose.disconnect();

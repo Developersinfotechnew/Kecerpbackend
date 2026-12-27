@@ -9,6 +9,7 @@ import { ProjectTeam } from './project-team.model.js';
 import { computeProjectEvm, createProjectWithStages, serializeProject, startProjectCreationChain } from './project.service.js';
 import { computeMis } from './portfolio-mis.service.js';
 import { Client } from '../admin/client.model.js';
+import { DataRecord } from '../records/record.model.js';
 import { User } from '../admin/user.model.js';
 
 /**
@@ -75,14 +76,47 @@ projectRouter.get('/my-projects', requirePerm('project:view'), asyncHandler(asyn
 /**
  * Client picker options for the create form.
  *
+ * Only clients that came through an approved Client onboarding (KYC) file are
+ * offered: a client created by hand in admin, or a seeded sample, is not
+ * selectable for a new project until its onboarding is approved. Approved rows
+ * carry the Client master id on the record's clientId and in
+ * data.createdClientId (stamped by runClientOnboardingCreate); either one is
+ * accepted. An approved row that predates those stamps is matched by name.
+ *
  * Read-only. A create needs `project:create`, so a viewer who can see clients
  * in admin still cannot create a plant.
  */
 projectRouter.get('/clients', requirePerm('project:view'), asyncHandler(async (_req, res) => {
-  const clients = await Client.find({ deletedAt: null, isActive: true })
+  const approved = await DataRecord.find({
+    typeKey: 'client_onboarding',
+    deletedAt: null,
+    'data.status': 'Approved',
+  })
+    .select('clientId data.createdClientId data.clientName data.orgName')
+    .exec();
+
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  for (const r of approved) {
+    if (r.clientId) ids.add(String(r.clientId));
+    const d = (r.data ?? {}) as Record<string, unknown>;
+    const fromData = String(d.createdClientId ?? '').trim();
+    if (fromData) ids.add(fromData);
+    const nm = String(d.clientName || d.orgName || '').trim().toLowerCase();
+    if (nm) names.add(nm);
+  }
+  if (ids.size === 0 && names.size === 0) {
+    res.json({ ok: true, data: [] });
+    return;
+  }
+
+  const all = await Client.find({ deletedAt: null, isActive: true })
     .select('name code')
     .sort({ name: 1 })
     .exec();
+  const clients = all.filter(
+    (c) => ids.has(String(c._id)) || names.has(String(c.name ?? '').trim().toLowerCase()),
+  );
 
   res.json({
     ok: true,

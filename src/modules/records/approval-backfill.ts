@@ -84,6 +84,9 @@ export async function backfillMissingApprovals(): Promise<void> {
           if (record.typeKey === 'purchase_requirements' && !full.data.stage) {
             full.data.stage = 'Commercial approval';
           }
+          if (record.typeKey === 'client_onboarding' && !full.data.status) {
+            full.data.status = 'Under approval';
+          }
           full.markModified('data');
           await full.save();
         }

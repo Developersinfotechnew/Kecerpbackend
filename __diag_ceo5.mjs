@@ -1,0 +1,20 @@
+import mongoose from 'mongoose';
+import fs from 'node:fs';
+const env = fs.readFileSync('./.env', 'utf8');
+const m = /^MONGO_URI=(.+)$/m.exec(env);
+await mongoose.connect(m[1].trim(), { serverSelectionTimeoutMS: 20000 });
+const db = mongoose.connection.db;
+const ceo = await db.collection('users').find({ email: 'ceo@kec.in' }).project({ email:1, roleName:1, role:1, roleId:1, isActive:1, deletedAt:1, tokenVersion:1, permissions:1 }).toArray();
+for (const u of ceo) console.log('CEO USER', JSON.stringify({ email:u.email, roleName:u.roleName, role:u.role, roleId:String(u.roleId), isActive:u.isActive, deletedAt:u.deletedAt, tv:u.tokenVersion, hasQueuePerm:(u.permissions||[]).includes('workflow:view') }));
+const pending = await db.collection('approval_instances').find({ status:'pending', awaitingUser:null, deletedAt: null }).project({ workflowKey:1, entity:1, entityId:1, createdAt:1, currentStep:1 }).sort({createdAt:1}).toArray();
+console.log('pending (awaitingUser null, deletedAt null):', pending.length);
+const by = {}; for (const p of pending) by[p.entity]=(by[p.entity]||0)+1;
+console.log(JSON.stringify(by));
+console.log('newest 6:'); for (const p of pending.slice(-6)) console.log(' ', p.createdAt?.toISOString?.(), p.entity, p.entityId, 'step', p.currentStep, p.workflowKey);
+// awaitingUser non-null or deletedAt set?
+console.log('pending total any:', await db.collection('approval_instances').countDocuments({status:'pending'}));
+console.log('pending awaitingUser non-null:', await db.collection('approval_instances').countDocuments({status:'pending', awaitingUser:{$ne:null}}));
+console.log('pending deletedAt non-null:', await db.collection('approval_instances').countDocuments({status:'pending', deletedAt:{$ne:null}}));
+const wfs = await db.collection('workflows').find({ isActive:true, deletedAt:null }).project({key:1}).toArray();
+console.log('active wf keys:', wfs.map(w=>w.key).join(','));
+await mongoose.disconnect();

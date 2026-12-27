@@ -336,6 +336,33 @@ workflowRouter.get(
 );
 
 /**
+ * Bulk live chain position for a register's rows: where each record's
+ * approval sits right now, plus who owns the next step. One request, so
+ * the list view does not fan out to N detail calls.
+ */
+workflowRouter.get(
+  '/records/:entity/states',
+  requirePerm('workflow:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) return;
+
+    const entity = String(req.params.entity ?? '');
+    if (!entity) {
+      res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'entity is required' } });
+      return;
+    }
+    const rawRefs = String(req.query.refs ?? '');
+    const refs = rawRefs
+      ? rawRefs.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200)
+      : [];
+
+    const states = await recordApprovalStatesFor(entity, refs);
+    res.json({ ok: true, data: states });
+  }),
+);
+
+/**
  * The live approval state of one record, for a register's detail view.
  *
  * A register row shows its status word; this answers the full question: is a
@@ -407,33 +434,6 @@ workflowRouter.post(
     });
 
     res.json({ ok: true, data: { message: 'DSR progress synced to planning' } });
-  }),
-);
-
-/**
- * Bulk live chain position for a register's rows: where each record's
- * approval sits right now, plus who owns the next step. One request, so
- * the list view does not fan out to N detail calls.
- */
-workflowRouter.get(
-  '/records/:entity/states',
-  requirePerm('workflow:view'),
-  asyncHandler(async (req, res) => {
-    const user = req.user;
-    if (!user) return;
-
-    const entity = String(req.params.entity ?? '');
-    if (!entity) {
-      res.status(422).json({ ok: false, error: { code: 'VALIDATION_FAILED', message: 'entity is required' } });
-      return;
-    }
-    const rawRefs = String(req.query.refs ?? '');
-    const refs = rawRefs
-      ? rawRefs.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200)
-      : [];
-
-    const states = await recordApprovalStatesFor(entity, refs);
-    res.json({ ok: true, data: states });
   }),
 );
 

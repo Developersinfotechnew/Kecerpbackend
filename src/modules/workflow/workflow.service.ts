@@ -7,6 +7,7 @@ import { errors } from '../../core/errors/index.js';
 import { logger } from '../../core/logger/index.js';
 import { notify } from '../notifications/notification.service.js';
 import { User } from '../admin/user.model.js';
+import { Client } from '../admin/client.model.js';
 import { Project } from '../project/project.model.js';
 import { DataRecord, Counter, type IRecord, type IActor } from '../records/record.model.js';
 import { RecordType, type IRecordType } from '../records/record-type.model.js';
@@ -485,6 +486,26 @@ export async function act(input: ActInput): Promise<{
           logger.warn(
             { instance: String(instance._id), err: String(err) },
             'onboarding auto-create failed',
+          );
+        }
+      }
+
+      // CR-31: client KYC onboarding approval. The same Compliance -> CEO
+      // chain runs on the client_onboarding register; completing it creates
+      // the Client master from the KYC row's clientName / orgName so the
+      // client shows in the project wizard dropdown. Never throws into the
+      // act path: a failure logs and the row stays for a manual retry.
+      if (instance.workflowKey === 'onboarding_approval' && instance.entity === 'client_onboarding') {
+        try {
+          await runClientOnboardingCreate(instance, {
+            id: String(input.actorId),
+            email: input.actorEmail,
+            name: input.actorName ?? '',
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'client onboarding auto-create failed',
           );
         }
       }
@@ -1125,7 +1146,7 @@ export async function resubmit(input: ResubmitInput): Promise<{
   // now — otherwise the register keeps showing Returned for a live chain.
   if (
     instance.status === 'pending' &&
-    ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po'].includes(instance.entity)
+    ['po_amendments', 'vendor_payments', 'advance_payments', 'raise_po', 'client_onboarding'].includes(instance.entity)
   ) {
     try {
       // raise_po keeps its own in-flight word; the original CR-30 three read
@@ -1711,6 +1732,123 @@ async function runOnboardingCreate(
 }
 
 /**
+ * CR-31: read the approved client_onboarding (KYC) row and create the Client
+ * master from its clientName / orgName so the client shows in the project
+ * wizard dropdown. Same shape as the vendor onboarding hook: the row flips
+ * to Approved only when the master row actually landed, so a failed create
+ * is visible and retryable. A client already in the master (same name, any
+ * case) is linked, not duplicated.
+ */
+async function runClientOnboardingCreate(
+  instance: { entity: string; entityId: string },
+  actor: { id: string; email: string; name: string },
+): Promise<void> {
+  const row = await DataRecord.findOne({
+    typeKey: instance.entity,
+    ref: instance.entityId,
+    deletedAt: null,
+  }).exec();
+  if (!row) return;
+
+  const data = row.data as Record<string, unknown>;
+  const clientName = String(data.clientName ?? '').trim();
+  const orgName = String(data.orgName ?? '').trim();
+  const name = clientName || orgName;
+  if (!name) {
+    logger.warn({ ref: row.ref }, 'client onboarding row has no client name, no Client master created');
+    return;
+  }
+
+  // Same name (any case) already in the master wins: link, do not duplicate.
+  const existing = await Client.findOne({
+    name: new RegExp(`^${escapeRegExp(name)}$`, 'i'),
+    deletedAt: null,
+  }).exec();
+
+  let client = existing;
+  if (!client) {
+    // The KYC file's person table becomes the client's named contacts. The
+    // KYC file carries no service selection, so services stays empty; an
+    // admin ticks the client's service lines on the Clients page.
+    const persons = Array.isArray(data.persons) ? (data.persons as Array<Record<string, unknown>>) : [];
+    const contacts = persons
+      .map((p) => ({
+        name: String(p.name ?? '').trim(),
+        designation: String(p.role ?? '').trim(),
+        email:
+          String(p.emailIds ?? '')
+            .split(/[,\s;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)[0]
+            ?.toLowerCase() ?? '',
+        mobile:
+          String(p.contactNumbers ?? '')
+            .split(/[,\s;/]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)[0] ?? '',
+        approverLevel: 'Other' as const,
+      }))
+      .filter((c) => c.name);
+    const first = contacts[0];
+
+    client = await Client.create({
+      code: await uniqueClientCode(name),
+      name,
+      plant: '',
+      services: [],
+      contacts,
+      contactName: first?.name ?? '',
+      contactEmail: first?.email ?? String(data.orgEmail ?? '').trim().toLowerCase(),
+      contactPhone: first?.mobile ?? String(data.orgMobile ?? '').trim(),
+      externalRef: '',
+      isActive: true,
+    });
+
+    logger.info(
+      { ref: row.ref, client: String(client._id), code: client.code, actor: actor.email },
+      'Client master created from client onboarding approval',
+    );
+  }
+
+  row.data = {
+    ...(row.data as Record<string, unknown>),
+    status: 'Approved',
+    createdClientId: String(client._id),
+  };
+  row.clientId = client._id;
+  row.markModified('data');
+  await row.save();
+}
+
+/** Escapes a literal string for use inside a RegExp. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Short uppercase client code from a name — same rule the Clients admin uses. */
+function deriveClientCode(name: string): string {
+  const words = name
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !['pvt', 'ltd', 'llp', 'the'].includes(w.toLowerCase()));
+  const head = (words[0] ?? name.replace(/[^a-zA-Z0-9]/g, '')).toUpperCase();
+  return head.slice(0, 24) || 'CLIENT';
+}
+
+/** The derived code, suffixed -2, -3 ... when the unique code index is taken. */
+async function uniqueClientCode(name: string): Promise<string> {
+  const base = deriveClientCode(name);
+  let candidate = base;
+  let n = 1;
+  // The code index is unique across soft-deleted rows too, so check every row.
+  while (await Client.exists({ code: candidate })) {
+    n += 1;
+    candidate = `${base}-${n}`;
+  }
+  return candidate;
+}
+
+/**
  * CR-25: read the approved scope_change row and rewrite the target project's
  * service lines. The project is the row's `data.project` ref, not the
  * generic projectId (the engine does not map ref fields onto it). Same shape
@@ -2199,6 +2337,10 @@ async function syncRecordStatus(
     // auto-create-project hook on chain completion is separate and already
     // in act(); this sync is what flips the row itself.
     'onboarding',
+    // CR-31: the client KYC file runs the same onboarding_approval chain.
+    // Its approval hook (act()) creates the Client master; this sync covers
+    // the rejection and return outcomes the hook does not see.
+    'client_onboarding',
     // CR-28: vendor onboarding. Same Raised / Under approval / Approved /
     // Rejected vocabulary as the client onboarding row. Approval is handled
     // by the auto-create hook; rejection and return sync here.
@@ -2377,6 +2519,33 @@ async function syncRecordStatus(
       logger.warn(
         { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
         'onboarding status sync failed',
+      );
+    }
+    return;
+  }
+
+  // CR-31: the client KYC file (client_onboarding) shares the same chain
+  // words, but a return must read Returned (not Under approval) so the
+  // register keeps Edit on the row for the compliance user to fix and
+  // resubmit. Approval already flips the row via runClientOnboardingCreate
+  // (the Client master create is what the flip is gated on); the approved
+  // word here is the safety net when that hook found the row already linked.
+  if (instance.entity === 'client_onboarding') {
+    const kycMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Returned',
+    };
+    const kycStatus = kycMap[outcome] ?? 'Under approval';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': kycStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'client onboarding status sync failed',
       );
     }
     return;

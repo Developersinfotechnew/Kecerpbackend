@@ -132,6 +132,16 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     amountField: 'contractValue',
     toRupees: 100_000,
   },
+  // CR-31: the client KYC file (client_onboarding) runs the same
+  // onboarding_approval chain (Compliance -> Sr VP Commercial / CEO) as the
+  // CR-22 onboarding register. No rupee amount — role-driven at 0. The
+  // approval hook creates the Client master from clientName / orgName so the
+  // client shows in the project wizard dropdown.
+  client_onboarding: {
+    workflowKey: 'onboarding_approval',
+    amountField: 'contractValue',
+    toRupees: 0,
+  },
   // CR-25: scope change. No rupee amount (role-driven); the chain's final
   // approval rewrites the project's enabledStages.
   scope_change: {
@@ -383,7 +393,7 @@ export async function startApprovalForRecord(
 
     // Client onboarding in its commercial / CEO chain reads Under approval
     // the moment it opens — the register's own in-flight word.
-    if (result.id && typeKey === 'onboarding') {
+    if (result.id && (typeKey === 'onboarding' || typeKey === 'client_onboarding')) {
       record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
       await record.save();
     }
@@ -505,7 +515,7 @@ export async function startChainForRecord(
       { typeKey, ref: record.ref, deletedAt: null },
       { $set: { 'data.stage': 'Commercial approval' } },
     ).exec();
-  } else if (result.id && typeKey === 'onboarding') {
+  } else if (result.id && (typeKey === 'onboarding' || typeKey === 'client_onboarding')) {
     await DataRecord.updateOne(
       { typeKey, ref: record.ref, deletedAt: null },
       { $set: { 'data.status': 'Under approval' } },

@@ -1,0 +1,11 @@
+import mongoose from 'mongoose';
+import fs from 'node:fs';
+const env = fs.readFileSync('./.env', 'utf8');
+const m = /^MONGO_URI=(.+)$/m.exec(env);
+await mongoose.connect(m[1].trim(), { serverSelectionTimeoutMS: 20000 });
+const db = mongoose.connection.db;
+const roles = await db.collection('roles').find({ name: { $in: ['compliance','ceo','commercialfinance','superadmin'] } }).project({ name: 1, permissions: 1 }).toArray();
+for (const r of roles) console.log(r.name, '| workflow:approve=', (r.permissions||[]).includes('workflow:approve'), '| workflow:create=', (r.permissions||[]).includes('workflow:create'), '| n=', (r.permissions||[]).length);
+const rt = await db.collection('record_types').find({ key: { $in: ['onboarding','client_onboarding'] } }).project({ key: 1, permissionModule: 1, suite: 1, fields: 1 }).toArray();
+for (const t of rt) console.log(t.key, '| module=', t.permissionModule, '| suite=', t.suite, '| fields=', (t.fields||[]).map(f=>f.key).join(','));
+await mongoose.disconnect();

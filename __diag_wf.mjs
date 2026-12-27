@@ -1,0 +1,11 @@
+import mongoose from 'mongoose';
+import fs from 'node:fs';
+const env = fs.readFileSync('./.env', 'utf8');
+const m = /^MONGO_URI=(.+)$/m.exec(env);
+await mongoose.connect(m[1].trim(), { serverSelectionTimeoutMS: 20000 });
+const db = mongoose.connection.db;
+const wfs = await db.collection('workflows').find({}).project({ key: 1, label: 1, isActive: 1, customized: 1, deletedAt: 1 }).sort({ key: 1 }).toArray();
+console.log('workflows total', wfs.length);
+for (const w of wfs) console.log(w.key, '| active', w.isActive, '| customized', w.customized, '| deleted', w.deletedAt ? 'yes' : 'no');
+console.log('collections:', (await db.listCollections().toArray()).map(c => c.name).join(', '));
+await mongoose.disconnect();
