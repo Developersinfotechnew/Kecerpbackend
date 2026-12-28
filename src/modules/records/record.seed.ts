@@ -570,6 +570,13 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         listColumn: true,
         sortOrder: 14,
       }),
+      // DSR Requirements tab: the task / sub task the requirement is for —
+      // the level chain as picked (main › sub › deeper), not just the DSR.
+      // Written by the tab's prefill, not typed.
+      f('dsrTask', 'DSR task', 'text', {
+        listColumn: true,
+        sortOrder: 16,
+      }),
       f('value', 'Value (₹L)', 'currency', {
         align: 'right',
         listColumn: true,

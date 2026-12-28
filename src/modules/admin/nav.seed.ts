@@ -550,10 +550,22 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 122,
   },
   {
-    // Execution staff's entry to the desk's Indents / PR view: the same desk
-    // (amounts hidden) opened directly on the Pr tab (?tab=pr). The sidebar
-    // highlight is tab-aware, so this row lights only while the Pr tab is
-    // live; the plain Execution row above covers the other tabs.
+    // DSR Requirements: a purchase requirement raised against one task /
+    // sub task of a daily site report — pick the DSR, pick the task from
+    // its plan, the PR form opens pre-filled. Sits beside the DSR entry.
+    suite: 'epc',
+    group: 'Execution',
+    path: '/epc/dsr-prs',
+    label: 'DSR Requirements',
+    icon: 'clipboard',
+    description: 'Raise purchase requirements against a DSR task or sub task.',
+    requiredPermission: 'omops:view',
+    modules: ['omops'],
+    // Tied with Indents / PR at 121; the label tie-break puts it right
+    // below Daily site report (120), above Indents / PR.
+    sortOrder: 121,
+  },
+  {
     suite: 'epc',
     group: 'Execution',
     path: '/epc/boq-indent?lens=execution&tab=pr',
