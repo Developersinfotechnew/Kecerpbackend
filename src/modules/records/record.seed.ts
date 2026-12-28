@@ -1602,34 +1602,33 @@ f('serviceLine', 'Service line', 'select', {
     titleField: '',
     fields: [
       f('date', 'Date', 'date', { required: true, listColumn: true, sortOrder: 10 }),
-      // Client log: the DSR is also part of the activity/task plan. The task
-      // list supports unlimited depth — the first three columns are the
-      // Main / Sub / Activity chain (any level), and every row can carry its
-      // own file attachments and percent complete. When approved, each row's
-      // % certifies that task. The pickers read the project planner's plan,
-      // scoped to the DSR's project: every column follows the plan's
-      // parent→child links, so any depth works without hard-coding levels.
-      f('planTasks', 'Plan tasks (task, sub task, activity, qty, % complete, files)', 'table', {
+      // Client log: the DSR is also part of the activity/task plan. Each row
+      // is a main task with an on-demand sub-task list — sub tasks are added
+      // only when needed (most tasks have none or one), so the levels are a
+      // stored name list, not fixed L1–L4 columns. The row carries one file
+      // upload and a percent complete; when approved, the % certifies every
+      // named task. The pickers read the project planner's plan, scoped to
+      // the DSR's project, and each sub task follows the plan's
+      // parent→child links off the previous level.
+      // (Older rows keep their legacy subTask/subTaskL2…/filesSubTask… keys;
+      // the approval views and progress sync still read those alongside the
+      // new subTasks list, so existing DSRs render unchanged.)
+      f('planTasks', 'Plan tasks (task, sub tasks, qty, % complete, files)', 'table', {
         listColumn: true,
         sortOrder: 25,
-        tableColumns: ['task', 'filesTask', 'subTask', 'filesSubTask', 'subTaskL2', 'filesSubTaskL2', 'subTaskL3', 'filesSubTaskL3', 'subTaskL4', 'filesSubTaskL4', 'activity', 'files', 'qtyEstimated', 'qtyActual', 'percentComplete'],
+        tableColumns: ['task', 'subTasks', 'files', 'qtyEstimated', 'qtyActual', 'percentComplete'],
         tableColumnSpecs: [
           { key: 'task', label: 'Task', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: '' },
-          { key: 'subTask', label: 'Sub task L1', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'task' },
-          { key: 'subTaskL2', label: 'Sub task L2', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'subTask' },
-          { key: 'subTaskL3', label: 'Sub task L3', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'subTaskL2' },
-          { key: 'subTaskL4', label: 'Sub task L4', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'subTaskL3' },
-          { key: 'activity', label: 'Activity', type: 'select', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'subTaskL4' },
+          // On-demand sub-task list: a stored array of task names, each the
+          // child of the previous level (first under the task, the rest
+          // under the last sub task). Added/removed from the form, so a
+          // task with no sub tasks shows just the picker button.
+          { key: 'subTasks', label: 'Sub tasks', type: 'subtasks', optionsFrom: 'planner', optionsFromScope: 'project', parentCell: 'task' },
           { key: 'qtyEstimated', label: 'Qty estimated', type: 'number', min: 0 },
           { key: 'qtyActual', label: 'Qty actual', type: 'number', min: 0 },
           { key: 'percentComplete', label: '% complete', type: 'percent', min: 0, max: 100 },
-          // Per-level file columns: documents attached to each sub-task level.
-          { key: 'filesTask', label: 'Task files', type: 'files' },
-          { key: 'filesSubTask', label: 'Sub task L1 files', type: 'files' },
-          { key: 'filesSubTaskL2', label: 'Sub task L2 files', type: 'files' },
-          { key: 'filesSubTaskL3', label: 'Sub task L3 files', type: 'files' },
-          { key: 'filesSubTaskL4', label: 'Sub task L4 files', type: 'files' },
-          { key: 'files', label: 'Row files', type: 'files' },
+          // One upload per task row — no per-level file columns.
+          { key: 'files', label: 'Task files', type: 'files' },
         ],
       }),
       f('item', 'Item', 'text', { listColumn: true, sortOrder: 30 }),

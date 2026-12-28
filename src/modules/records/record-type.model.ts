@@ -160,7 +160,7 @@ export interface IRecordField {
   tableColumnSpecs?: Array<{
     key: string;
     label?: string;
-    type: 'text' | 'select' | 'number' | 'percent' | 'files';
+    type: 'text' | 'select' | 'number' | 'percent' | 'files' | 'subtasks';
     optionsFrom?: string;
     optionsFromScope?: string;
     level?: 'root' | 'child' | 'grandchild';

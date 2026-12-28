@@ -1327,7 +1327,13 @@ export async function recordApprovalState(
           const lines = rows
             .map((item) => {
               const r = item as Record<string, unknown>;
-              const name = [String(r.mainTask ?? r.task ?? ''), String(r.subTask ?? ''), String(r.activity ?? '')]
+              // New rows carry the on-demand sub task list on `subTasks`;
+              // older rows keep the legacy level keys. Flatten whichever
+              // shape is present into the one " / "-joined name line.
+              const subs: string[] = Array.isArray(r.subTasks)
+                ? (r.subTasks as unknown[]).map((s) => String(s ?? '').trim()).filter((s) => s !== '')
+                : [String(r.subTask ?? ''), String(r.subTaskL2 ?? ''), String(r.subTaskL3 ?? ''), String(r.subTaskL4 ?? ''), String(r.activity ?? '')].map((s) => s.trim()).filter((s) => s !== '');
+              const name = [String(r.mainTask ?? r.task ?? ''), ...subs]
                 .map((s) => s.trim())
                 .filter((s) => s !== '')
                 .join(' / ');
@@ -2045,12 +2051,18 @@ export async function syncDsrProgress(instance: { entity: string; entityId: stri
   };
 
   const rows = Array.isArray(data.planTasks) ? (data.planTasks as Array<Record<string, unknown>>) : [];
+  /** The sub-task names on a plan row: the new on-demand `subTasks` list, or
+   *  the legacy level columns (subTask / L2 / L3 / L4 / activity) on older
+   *  rows. Both shapes certify the same way. */
+  const subNames = (row: Record<string, unknown>): string[] =>
+    Array.isArray(row.subTasks)
+      ? (row.subTasks as unknown[]).map((s) => String(s ?? '').trim()).filter((s) => s !== '')
+      : [row.subTask, row.subTaskL2, row.subTaskL3, row.subTaskL4, row.activity].map((s) => String(s ?? '').trim()).filter((s) => s !== '');
   let usedTable = false;
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
-    const main = String(row.mainTask ?? '').trim();
-    const sub = String(row.subTask ?? '').trim();
-    const activity = String(row.activity ?? '').trim();
+    const main = String(row.mainTask ?? row.task ?? '').trim();
+    const subs = subNames(row);
     // Quantity columns drive the %: with both on the row, the certified %
     // converts as actual / estimated × 100 (capped at 100). The form does
     // the same live; this is the approval-time authority so a report edited
@@ -2061,11 +2073,10 @@ export async function syncDsrProgress(instance: { entity: string; entityId: stri
     if (Number.isFinite(est) && est > 0 && Number.isFinite(act)) {
       pct = Math.min(100, Math.round((act / est) * 100));
     }
-    if (main === '' && sub === '' && activity === '' && !Number.isFinite(Number(pct))) continue;
+    if (main === '' && subs.length === 0 && !Number.isFinite(Number(pct))) continue;
     cert(main, pct);
-    cert(sub, pct);
-    cert(activity, pct);
-    if (main !== '' || sub !== '' || activity !== '') usedTable = true;
+    for (const s of subs) cert(s, pct);
+    if (main !== '' || subs.length > 0) usedTable = true;
   }
   // Legacy shape: one % complete for the report's picked main + sub tasks.
   let legacyMain = '';
@@ -2102,22 +2113,21 @@ export async function syncDsrProgress(instance: { entity: string; entityId: stri
   const taskNames = [
     ...new Set(
       rows
-        .flatMap((row) => [String(row.mainTask ?? '').trim(), String(row.subTask ?? '').trim()])
+        .flatMap((row) => [String(row.mainTask ?? row.task ?? '').trim(), ...subNames(row)])
         .concat(usedTable ? [] : [legacyMain, legacySub])
         .filter((s) => s !== ''),
     ),
   ];
   const taskNameSet = new Set(taskNames.map((n) => n.toLowerCase()));
-  /** Sub task / activity -> its main task: new planner nodes append under the
+  /** Sub task -> its main task: new planner nodes append under the
    * main task so the Gantt tree shape is kept, not a flat pile of roots. */
   const taskParents = new Map<string, string>();
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
-    const main = String(row.mainTask ?? '').trim();
-    const sub = String(row.subTask ?? '').trim();
-    const act = String(row.activity ?? '').trim();
-    if (sub !== '' && main !== '') taskParents.set(sub.toLowerCase(), main.toLowerCase());
-    if (act !== '' && main !== '') taskParents.set(act.toLowerCase(), main.toLowerCase());
+    const main = String(row.mainTask ?? row.task ?? '').trim();
+    for (const sub of subNames(row)) {
+      if (sub !== '' && main !== '') taskParents.set(sub.toLowerCase(), main.toLowerCase());
+    }
   }
   if (!usedTable && legacySub !== '' && legacyMain !== '') taskParents.set(legacySub.toLowerCase(), legacyMain.toLowerCase());
   const wbs = await DataRecord.find({
