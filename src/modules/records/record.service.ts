@@ -952,6 +952,67 @@ function assertDprEditable(record: IRecord, partial: Record<string, unknown>): v
   }
 }
 
+/**
+ * RFQ indent-quantity check (backend mirror of the frontend's
+ * `checkRfqIndentQty` in `RfqFormBody.tsx`): an RFQ row's lines may not ask
+ * for more than its linked indent's outstanding quantity.
+ *
+ * Outstanding = original indent quantity (the `boq_indents` row's lines)
+ * minus the total quantity the OTHER active RFQs against the same indent
+ * already ask for. `Closed` is the register's terminal/cancel word, so a
+ * closed RFQ released its quantity back to the indent and does not count as
+ * coverage. Derived live on every write: creating an RFQ lowers what is
+ * left, and closing one — or reducing its lines — frees it again.
+ */
+async function assertRfqIndentQty(selfId: unknown, data: Record<string, unknown>): Promise<void> {
+  const ref = String(data.prRef ?? '').trim();
+  if (!ref) return;
+  const linesOf = (d: Record<string, unknown>): Array<{ boqRef: string; qty: number }> =>
+    Array.isArray(d.lines)
+      ? d.lines
+          .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && !Array.isArray(r))
+          .map((r) => ({ boqRef: String(r.boqRef ?? '').trim(), qty: Number(r.qty) || 0 }))
+          .filter((l) => l.boqRef !== '')
+      : [];
+  const lines = linesOf(data);
+  // The check must see every indent / RFQ in the register — the same live,
+  // unscoped set `records.list` returns.
+  const [indents, rfqs] = await Promise.all([
+    DataRecord.find({ typeKey: 'boq_indents', deletedAt: null, isActive: true }).exec(),
+    DataRecord.find({ typeKey: 'rfq_registers', deletedAt: null, isActive: true }).exec(),
+  ]);
+  const indent =
+    indents.find((i) => i.ref === ref) ??
+    indents.find((i) => String((i.data as Record<string, unknown>).prNo ?? '').trim() === ref) ??
+    null;
+  if (!indent) return; // no live indent behind the ref: nothing to cap to
+  const original = new Map<string, number>();
+  for (const l of linesOf(indent.data as Record<string, unknown>)) {
+    original.set(l.boqRef, (original.get(l.boqRef) ?? 0) + l.qty);
+  }
+  if (original.size === 0) return; // the indent carries no items: uncapped
+  const covered = new Map<string, number>();
+  const id = String(selfId ?? '');
+  for (const r of rfqs) {
+    if (id && String(r._id.toString()) === id) continue; // an edit gives its own lines back
+    if (String(r.data.status ?? '') === 'Closed') continue; // released back to the indent
+    if (String(r.data.prRef ?? '').trim() !== ref) continue;
+    for (const l of linesOf(r.data as Record<string, unknown>)) {
+      if (original.has(l.boqRef)) covered.set(l.boqRef, (covered.get(l.boqRef) ?? 0) + l.qty);
+    }
+  }
+  for (const l of lines) {
+    if (!original.has(l.boqRef)) continue; // item not on this indent: not capped
+    const outstanding = Math.max(0, (original.get(l.boqRef) ?? 0) - (covered.get(l.boqRef) ?? 0));
+    if (l.qty > outstanding + 1e-9) {
+      const c = covered.get(l.boqRef) ?? 0;
+      throw errors.validation(
+        `Item ${l.boqRef}: RFQ qty ${l.qty} exceeds the outstanding indent qty of ${outstanding} (indent ${ref}: original ${outstanding + c}, already ${c} in other active RFQs).`,
+      );
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Create / update / delete
 // ---------------------------------------------------------------------------
@@ -979,6 +1040,10 @@ export async function createRecord(
 
   // Client log: an NCR/CAR cannot be closed with its CAPA blank.
   assertNcrCapaComplete(type.key, data);
+
+  // An RFQ's lines may not over-commit the quantity of the indent it is
+  // raised against (see assertRfqIndentQty).
+  if (type.key === 'rfq_registers') await assertRfqIndentQty(null, data);
 
   const projectId = normaliseId(input.projectId);
   const clientId = normaliseId(input.clientId);
@@ -1406,6 +1471,18 @@ export async function updateRecord(
   // Client log: a closed NCR/CAR keeps its CAPA — a closure attempt with
   // blank corrective actions is rejected, not written.
   assertNcrCapaComplete(type.key, record.data as Record<string, unknown>);
+
+  // Indent cap on quantity edits: inflating an RFQ's lines or re-pointing its
+  // prRef is checked against the live outstanding quantity. A status-only save
+  // — including a cancel that flips the row to `Closed` — passes freely: a
+  // closed row stops counting as coverage, so the cancel releases the indent's
+  // quantity back instead of deadlocking on a pre-existing over-commit.
+  if (type.key === 'rfq_registers') {
+    const incoming = (input.data ?? {}) as Record<string, unknown>;
+    if ('lines' in incoming || 'prRef' in incoming) {
+      await assertRfqIndentQty(record._id, record.data as Record<string, unknown>);
+    }
+  }
 
   if ('projectId' in input) record.projectId = normaliseId(input.projectId);
   if ('clientId' in input) record.clientId = normaliseId(input.clientId);
