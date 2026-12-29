@@ -406,6 +406,16 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         optionsFrom: 'wbs_register',
         optionsFromScope: 'project',
       }),
+      // A BOQ line links to the DSR entry it was raised from: the picker tells
+      // the procurement desk which site day the line serves. Live options,
+      // project-scoped, the same engine as wbsRef above — dsr_entries has no
+      // titleField, so options read as the row refs (DSR-0007, DSR-0008…).
+      f('dsrRef', 'DSR (site day this line is for)', 'select', {
+        listColumn: true,
+        sortOrder: 86,
+        optionsFrom: 'dsr_entries',
+        optionsFromScope: 'project',
+      }),
       f('vendor', 'Vendor', 'select', {
         listColumn: false,
         sortOrder: 90,
