@@ -171,7 +171,8 @@ function sha256Hex(msg: string): string {
 }
 
 function signingKey(creds: AwsCreds, date: Date, region: string, service: string): Buffer {
-  const d = date.toISOString().slice(0, 10);
+  // SigV4 date stamp: 20261229 (no dashes).
+  const d = date.toISOString().slice(0, 10).replace(/-/g, '');
   const kDate = hmac(`AWS4${creds.secretAccessKey}`, d);
   const kRegion = hmac(kDate, region);
   const kService = hmac(kRegion, service);
@@ -219,7 +220,7 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
   const host = `${bucket}.s3.${region}.amazonaws.com`;
   const date = new Date();
   const amzDate = isoStamp(date);
-  const dateStamp = date.toISOString().slice(0, 10);
+  const dateStamp = date.toISOString().slice(0, 10).replace(/-/g, '');
 
   const payloadHash = opts.payloadHash ?? 'UNSIGNED-PAYLOAD';
   const headers: Record<string, string> = {
@@ -254,7 +255,7 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
       'X-Amz-Credential': `${creds.accessKeyId}/${credentialScope}`,
       'X-Amz-Date': amzDate,
       'X-Amz-Expires': String(opts.expiresIn),
-      'X-Amz-SignedHeaders': presignKeys.join(','),
+      'X-Amz-SignedHeaders': presignKeys.join(';'),
     };
     if (creds.sessionToken) q['X-Amz-Security-Token'] = creds.sessionToken;
 
@@ -262,7 +263,7 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
       .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
       .sort()
       .join('&');
-    const canonicalRequest = ['GET', encodePath(opts.key), canonicalQuery, presignCanonical, presignKeys.join(','), sha256Hex('')].join('\n');
+    const canonicalRequest = ['GET', encodePath(opts.key), canonicalQuery, presignCanonical, presignKeys.join(';'), sha256Hex('')].join('\n');
     const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
     q['X-Amz-Signature'] = hmac(signingKey(creds, date, region, 's3'), stringToSign).toString('hex');
 
@@ -275,14 +276,18 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
   // Normal signed request: sign the actual headers. For the PUT the payload
   // hash is the real SHA-256 of the body, so S3 verifies integrity end to
   // end; requests with no body sign the empty-string hash.
-  const canonicalRequest = [opts.method, encodePath(opts.key), '', canonicalHeaders, signedHeaderKeys.join(','), payloadHash].join('\n');
+  // The canonical request's signed-headers line and the Authorization header's
+  // SignedHeaders component are SEMICOLON-separated; S3 splits the
+  // Authorization value on commas into exactly three components, so commas in
+  // the header list would make the header itself unparseable.
+  const canonicalRequest = [opts.method, encodePath(opts.key), '', canonicalHeaders, signedHeaderKeys.join(';'), payloadHash].join('\n');
   const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
   const signature = hmac(signingKey(creds, date, region, 's3'), stringToSign).toString('hex');
   // SigV4: algorithm, then the three components comma-separated. Plain spaces
   // here would glue SignedHeaders into Credential's value and S3 rejects it.
   headers['authorization'] =
     `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${credentialScope}, `
-    + `SignedHeaders=${signedHeaderKeys.join(',')}, Signature=${signature}`;
+    + `SignedHeaders=${signedHeaderKeys.join(';')}, Signature=${signature}`;
   return { url: `https://${bucket}.s3.${region}.amazonaws.com/${encodePath(opts.key)}`, headers };
 }
 
@@ -357,7 +362,10 @@ export async function uploadObject(
   if (!put.ok) {
     const detail = await put.text().catch(() => '');
     await put.body?.cancel().catch(() => undefined);
-    logger.error({ key, status: put.status, detail }, 'S3 PUT rejected');
+    logger.error(
+      { key, status: put.status, detail, auth: signed.headers.authorization ?? '' },
+      'S3 PUT rejected',
+    );
     throw new Error(`S3 PUT failed: ${put.status}`);
   }
 
