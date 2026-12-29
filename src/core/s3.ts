@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createHmac, createHash } from 'node:crypto';
 
 import { env } from '../config/env.js';
-import { logger } from '../logger/index.js';
+import { logger } from './logger/index.js';
 
 /**
  * S3 object storage for uploads, hand-rolled SigV4 — zero new dependencies.
@@ -27,7 +27,7 @@ import { logger } from '../logger/index.js';
 interface AwsCreds {
   accessKeyId: string;
   secretAccessKey: string;
-  sessionToken?: string;
+  sessionToken?: string | undefined;
   /** Epoch ms. Infinity for static keys. */
   expiresAt: number;
 }
@@ -210,12 +210,13 @@ interface SignOpts {
 async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; headers: Record<string, string> }> {
   const region = env.s3.region;
   const bucket = env.s3.bucket;
+  const host = `${bucket}.s3.${region}.amazonaws.com`;
   const date = new Date();
   const amzDate = isoStamp(date);
   const dateStamp = date.toISOString().slice(0, 10);
 
   const headers: Record<string, string> = {
-    host: `${bucket}.s3.${region}.amazonaws.com`,
+    host,
     'x-amz-date': amzDate,
   };
   if (creds.sessionToken) headers['x-amz-security-token'] = creds.sessionToken;
@@ -224,7 +225,7 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
   for (const [k, v] of Object.entries(opts.headers ?? {})) headers[k.toLowerCase()] = v;
 
   const signedHeaderKeys = Object.keys(headers).sort();
-  const canonicalHeaders = signedHeaderKeys.map((k) => `${k}:${headers[k].trim()}\n`).join('');
+  const canonicalHeaders = signedHeaderKeys.map((k) => `${k}:${headers[k]?.trim() ?? ''}\n`).join('');
   const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
 
   if (opts.expiresIn !== undefined) {
@@ -232,10 +233,10 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
     // x-amz-date here would 403, because the browser never sends that header.
     // The token still travels as the X-Amz-Security-QUERY param.
     const presignHeaders: Record<string, string> = {
-      host: headers.host,
+      host,
     };
     const presignKeys = Object.keys(presignHeaders).sort();
-    const presignCanonical = presignKeys.map((k) => `${k}:${presignHeaders[k].trim()}\n`).join('');
+    const presignCanonical = presignKeys.map((k) => `${k}:${presignHeaders[k]?.trim() ?? ''}\n`).join('');
 
     const q: Record<string, string> = {
       'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
