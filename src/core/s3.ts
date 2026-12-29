@@ -221,6 +221,12 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
   const date = new Date();
   const amzDate = isoStamp(date);
   const dateStamp = date.toISOString().slice(0, 10).replace(/-/g, '');
+  // Canonical URI is the request path — virtual-hosted style, so "/<key>".
+  // The leading slash is mandatory in the canonical request; without it S3
+  // computes a different canonical-request hash and rejects with
+  // SignatureDoesNotMatch even when every other component is right. The URL
+  // itself keeps its own slash after the host.
+  const canonicalUri = `/${encodePath(opts.key)}`;
 
   const payloadHash = opts.payloadHash ?? 'UNSIGNED-PAYLOAD';
   const headers: Record<string, string> = {
@@ -263,7 +269,7 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
       .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
       .sort()
       .join('&');
-    const canonicalRequest = ['GET', encodePath(opts.key), canonicalQuery, presignCanonical, presignKeys.join(';'), sha256Hex('')].join('\n');
+    const canonicalRequest = ['GET', canonicalUri, canonicalQuery, presignCanonical, presignKeys.join(';'), sha256Hex('')].join('\n');
     const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
     q['X-Amz-Signature'] = hmac(signingKey(creds, date, region, 's3'), stringToSign).toString('hex');
 
@@ -280,7 +286,7 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
   // SignedHeaders component are SEMICOLON-separated; S3 splits the
   // Authorization value on commas into exactly three components, so commas in
   // the header list would make the header itself unparseable.
-  const canonicalRequest = [opts.method, encodePath(opts.key), '', canonicalHeaders, signedHeaderKeys.join(';'), payloadHash].join('\n');
+  const canonicalRequest = [opts.method, canonicalUri, '', canonicalHeaders, signedHeaderKeys.join(';'), payloadHash].join('\n');
   const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
   const signature = hmac(signingKey(creds, date, region, 's3'), stringToSign).toString('hex');
   // SigV4: algorithm, then the three components comma-separated. Plain spaces
