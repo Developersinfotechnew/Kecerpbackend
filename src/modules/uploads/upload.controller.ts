@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { createReadStream } from 'node:fs';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 
 import jwt from 'jsonwebtoken';
 import type { Request, Response } from 'express';
@@ -10,6 +11,7 @@ import { env } from '../../config/env.js';
 import { errors } from '../../core/errors/index.js';
 import { logger } from '../../core/logger/index.js';
 import { humanSize, saveMultipartFile } from '../../core/multipart.js';
+import { presignedGet, s3Enabled, uploadObject } from '../../core/s3.js';
 
 /**
  * Document upload and download.
@@ -101,18 +103,27 @@ export async function uploadController(req: Request, res: Response): Promise<voi
     throw errors.validation(`File is too large. Maximum is ${humanSize(maxBytes())}`);
   }
 
-  const root = uploadRoot();
+  // The staging dir is where the multipart body lands before it is either
+  // kept (disk mode) or PUT to S3 (S3 mode). In S3 mode it is throwaway, so a
+  // read-only UPLOAD_DIR (App Runner's read-only root FS) is not fatal — fall
+  // back to the OS temp dir rather than 500ing every upload.
+  let root = uploadRoot();
   try {
     await mkdir(root, { recursive: true });
   } catch (err) {
-    // A non-writable upload dir (App Runner runs the container as a non-root
-    // user, so the root-owned default /app/uploads rejects mkdir with EACCES)
-    // would otherwise surface as the opaque "Something went wrong". Log the
-    // real errno server side and hand the client an actionable message.
-    logger.error({ err, root }, 'upload directory not writable');
-    throw errors.internal(
-      'Uploads are not writable on this server. Check UPLOAD_DIR and that the running user can create that folder.',
-    );
+    if (!s3Enabled()) {
+      // Disk mode: the dir genuinely cannot be created and there is nowhere
+      // else to keep the bytes. Log the errno and hand the client something
+      // actionable, not the opaque "Something went wrong".
+      logger.error({ err, root }, 'upload directory not writable');
+      throw errors.internal(
+        'Uploads are not writable on this server. Check UPLOAD_DIR and that the running user can create that folder.',
+      );
+    }
+    const fallback = path.join(tmpdir(), 'kec-uploads');
+    logger.warn({ err, root, fallback }, 'UPLOAD_DIR not writable, staging to temp dir for S3');
+    await mkdir(fallback, { recursive: true });
+    root = fallback;
   }
 
   let saved;
@@ -137,13 +148,10 @@ export async function uploadController(req: Request, res: Response): Promise<voi
     throw errors.validation(`File is too large. Maximum is ${humanSize(maxBytes())}`);
   }
 
-  await writeFile(
-    sidecarPath(saved.path),
-    JSON.stringify({ mimetype: saved.mimetype } satisfies FileSidecar),
-    'utf8',
-  ).catch((err: unknown) => logger.warn({ err }, 'sidecar write failed'));
+  const rel = s3Enabled()
+    ? await persistToS3(saved.path, saved.mimetype)
+    : persistToDisk(saved.path, root, saved.mimetype);
 
-  const rel = path.relative(root, saved.path);
   const token = jwt.sign(
     { rel } satisfies DownloadPayload,
     env.jwt.accessSecret,
@@ -160,6 +168,7 @@ export async function uploadController(req: Request, res: Response): Promise<voi
       module: perm.split(':')[0],
       bytes: saved.size,
       name: saved.originalName,
+      store: s3Enabled() ? 's3' : 'disk',
     },
     'file uploaded',
   );
@@ -173,6 +182,36 @@ export async function uploadController(req: Request, res: Response): Promise<voi
       mimetype: saved.mimetype,
     },
   });
+}
+
+/**
+ * S3 mode: PUT the staged temp file to S3, drop the local copy, and hand back
+ * the object key. The download endpoint turns that key into a presigned URL,
+ * so the bytes live in S3, not on the (read-only, ephemeral) container.
+ */
+async function persistToS3(
+  filePath: string,
+  mimetype: string,
+): Promise<string> {
+  try {
+    const key = await uploadObject(filePath, mimetype);
+    await rm(filePath, { force: true }).catch(() => undefined);
+    await rm(sidecarPath(filePath), { force: true }).catch(() => undefined);
+    return key;
+  } catch (err) {
+    logger.error({ err, mimetype }, 'S3 store failed');
+    throw errors.internal('The file could not be stored in S3. Check S3_BUCKET and the service credentials.');
+  }
+}
+
+/** Disk mode: write the sidecar and hand back the relative path. */
+function persistToDisk(filePath: string, root: string, mimetype: string): string {
+  void writeFile(
+    sidecarPath(filePath),
+    JSON.stringify({ mimetype } satisfies FileSidecar),
+    'utf8',
+  ).catch((err: unknown) => logger.warn({ err }, 'sidecar write failed'));
+  return path.relative(root, filePath);
 }
 
 /**
@@ -197,6 +236,23 @@ export async function downloadController(req: Request, res: Response): Promise<v
   }
 
   if (!rel) throw errors.forbidden('Download link expired or is invalid');
+
+  // S3 object keys carry the configured prefix; a legacy local upload's `rel`
+  // is just a generated filename. The prefix is the clean discriminator, so a
+  // record written to S3 redirects to a presigned link (bytes served by S3 —
+  // never across the read-only, ephemeral container FS, and it survives
+  // rebuilds and scale events), while an older disk record still resolves on
+  // disk even after S3 is switched on.
+  if (s3Enabled() && rel.startsWith(`${env.s3.keyPrefix}/`)) {
+    try {
+      const target = await presignedGet(rel);
+      res.redirect(302, target);
+      return;
+    } catch (err) {
+      logger.error({ err, rel }, 'S3 presign failed');
+      throw errors.internal('The download link could not be signed. Check S3_BUCKET and the service credentials.');
+    }
+  }
 
   const fullPath = resolveInsideRoot(rel);
   if (!existsSync(fullPath)) throw errors.notFound('File not found');

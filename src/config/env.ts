@@ -79,6 +79,27 @@ export const env = {
   /** How long a signed download link stays valid. */
   uploadTokenTtl: optional('UPLOAD_TOKEN_TTL', '7d'),
 
+  /**
+   * S3 object storage for uploads.
+   *
+   * Empty S3_BUCKET = disk mode (local dev, UPLOAD_DIR). When a bucket is
+   * set, uploads are PUT to S3 and downloads are presigned GETs — required
+   * on App Runner, whose container root filesystem is read-only at runtime,
+   * and durable across rebuilds/scale events (unlike any local dir).
+   *
+   * Credentials: App Runner / ECS expose the service IAM role through
+   * AWS_CONTAINER_CREDENTIALS_FULL_URI, read by the S3 client at runtime —
+   * no static keys. For local dev set S3_ACCESS_KEY_ID /
+   * S3_SECRET_ACCESS_KEY instead.
+   */
+  s3: {
+    bucket: optional('S3_BUCKET', ''),
+    region: optional('S3_REGION', 'ap-south-1'),
+    keyPrefix: optional('S3_KEY_PREFIX', 'kec-erp/uploads'),
+    accessKeyId: optional('S3_ACCESS_KEY_ID', ''),
+    secretAccessKey: optional('S3_SECRET_ACCESS_KEY', ''),
+  },
+
   bcryptRounds: integer('BCRYPT_ROUNDS', 12),
 
   seedDemoUsers: optional('SEED_DEMO_USERS', '0') === '1',
