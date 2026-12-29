@@ -106,6 +106,98 @@ const VENDOR_SAMPLES: Array<Record<string, unknown>> = [
 ];
 
 /**
+ * The KEC head-office roster tab's starter rows: the employees export
+ * (name, designation; the office is the Delhi head office, everyone active).
+ * Seeded per name on every boot — a row an admin added or renamed in the
+ * register is never re-seeded, and a later export just gets its new names
+ * appended here and picked up at the next restart.
+ */
+const KEC_EMPLOYEE_SEED: Array<{ name: string; designation: string }> = [
+  { name: 'Jitender Narayan', designation: 'CEO' },
+  { name: 'Sunil Kulsrestha', designation: 'CFO' },
+  { name: 'Khushboo S Chaudhary', designation: 'Sr. VP Commercial' },
+  { name: 'Ashok Kumar Jarwal', designation: 'Manager Coordinator' },
+  { name: 'Sunandan Taneja', designation: 'Vice President' },
+  { name: 'Hitendra Nahar', designation: 'Vice President' },
+  { name: 'Jai Prakash Mandal', designation: 'Sr. BDM' },
+  { name: 'Jayant Priyedarshan', designation: 'AVP' },
+  { name: 'Kaushal Kumar', designation: 'Sr. BDM' },
+  { name: 'S Kumar', designation: 'Sr. Admin Coordinator' },
+  { name: 'Gangeshwar Giri', designation: 'AVP' },
+  { name: 'Virendra Nirmesh', designation: 'AVP ( Institutional Sales & Marketing )' },
+  { name: 'Abhishek Mishra', designation: 'HR Manager' },
+  { name: 'Sonu Kumar Jha', designation: 'AVP' },
+  { name: 'Vipin', designation: 'Procurement Manager' },
+  { name: 'Tanu Arora', designation: 'Accountant' },
+  { name: 'Kishore Kumar Bende', designation: 'Vice President – Process Engineering & Technical Services' },
+  { name: 'Vivek Singh', designation: 'AVP' },
+  { name: 'Raghav Sharma', designation: 'Process Engineer & Draftsman' },
+  { name: 'Rahul', designation: 'Executive - Backend Office' },
+  { name: 'Arti Kathuria', designation: 'AVP' },
+  { name: 'Rakhi Yadav', designation: 'Front Office Coordinator' },
+  { name: 'Vinod Rajora', designation: 'Sr. Supervisor - Project' },
+  { name: 'Prashant Kumar', designation: 'Mechanical Engineer/Draftsman' },
+  { name: 'Ayush Srivastava', designation: 'Sr. Civil Engineer' },
+  { name: 'Priya', designation: 'AVP' },
+  { name: 'Rakesh Kumar', designation: 'AVP' },
+  { name: 'Lalit', designation: 'BDM' },
+  { name: 'Ranjna Yadav', designation: 'HR- Recruiter' },
+  { name: 'Umesh Kumar', designation: 'AVP' },
+  { name: 'Vikram Tyagi', designation: 'BDM' },
+  { name: 'Arun', designation: 'Office Assistance' },
+  { name: 'Nitin', designation: 'Office Assistance' },
+  { name: 'Sachin Kumar', designation: 'Mngt. Trn' },
+  { name: 'Arockia Jerin', designation: 'Process Engineer' },
+  { name: 'Shalu chauhan', designation: 'EA' },
+  { name: 'Muskan Chaturvedi', designation: 'BDM' },
+  { name: 'Shekhar Bajpai', designation: 'BDM' },
+  { name: 'Ruby Chaudhary', designation: 'BDM' },
+  { name: 'Swaraj Kulsreshtha', designation: 'Business Intelligence' },
+];
+
+async function ensureKecEmployees(): Promise<void> {
+  const actor = { id: '', email: 'seed@kec.local', name: 'System seed' };
+  let seeded = 0;
+  for (const e of KEC_EMPLOYEE_SEED) {
+    const name = e.name.trim();
+    const existing = await DataRecord.countDocuments({
+      typeKey: 'kec_employees',
+      'data.name': name,
+      deletedAt: null,
+    }).exec();
+    if (existing > 0) continue;
+
+    const doc = await Counter.findByIdAndUpdate(
+      'kec_employees',
+      { $inc: { seq: 1 } },
+      { new: true, upsert: true },
+    ).exec();
+    const seq = doc ? doc.seq : 0;
+    await DataRecord.create({
+      typeKey: 'kec_employees',
+      seq,
+      ref: `KCE-${String(seq).padStart(4, '0')}`,
+      projectId: null,
+      clientId: null,
+      data: {
+        name,
+        designation: e.designation,
+        officeLocation: 'Delhi',
+        status: 'Active',
+      },
+      createdBy: actor,
+      updatedBy: actor,
+      isActive: true,
+      deletedAt: null,
+    });
+    seeded += 1;
+  }
+  if (seeded > 0) {
+    logger.info({ seeded }, 'KEC employee roster starter rows seeded');
+  }
+}
+
+/**
  * One-shot data migration: the DSR register's approved word was 'Verified',
  * which rendered as a blue chip. The client wants it to read 'Approved'
  * like every other approved record (green chip). Rewrites the rows and the
@@ -248,6 +340,7 @@ export function syncCatalogues(): Promise<void> {
         syncRecordTypes(),
         syncUserClientIds(),
         ensureVendorSamples(),
+        ensureKecEmployees(),
         migrateDsrApprovedWord(),
         migrateDsrDciInFlightWords(),
         migratePoStatusWords(),

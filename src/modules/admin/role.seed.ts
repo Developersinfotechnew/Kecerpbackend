@@ -88,6 +88,10 @@ export const ROLES: RoleSeed[] = [
       'procurement:view', 'procurement:approve', 'compliance:view',
       'compliance:approve', 'boq:view', 'boq:approve', 'dms:view',
       'dms:approve', 'workflow:view', 'workflow:create', 'workflow:approve', 'sla:view',
+      // The director reviews the plan's baseline — same planner save path as
+      // the PM, so the WBS mirror needs the engineering grants (see the
+      // projectmanager entry's note on why the mirror crosses into engineering).
+      'engineering:view', 'engineering:create', 'engineering:update', 'engineering:delete',
       // Head Office task assign: the director assigns tasks head-office-wide.
       'ho-task:view', 'ho-task:create', 'ho-task:update',
       'manpower:view', 'she:view', 'she:approve',
@@ -141,7 +145,11 @@ export const ROLES: RoleSeed[] = [
       'cmms:view', 'cmms:create', 'cmms:update', 'quality:view',
       'quality:create', 'she:view', 'she:create', 'dms:view',
       'ho-task:view', 'ho-task:update',
-      'workflow:view', 'workflow:create', 'engineering:view',
+      'workflow:view', 'workflow:create',
+      // DSR reviewer: the planner's WBS mirror drives the DSR task lists,
+      // and the mirror needs all four engineering grants (create/update for
+      // new/changed rows, delete to deactivate dropped tasks).
+      'engineering:view', 'engineering:create', 'engineering:update', 'engineering:delete',
     ],
   },
   {
@@ -157,7 +165,8 @@ export const ROLES: RoleSeed[] = [
     approvalLimit: 0,
     permissions: [
       'project:view',
-      'engineering:view',
+      // Second DSR reviewer — same WBS-mirror reason as the site engineer.
+      'engineering:view', 'engineering:create', 'engineering:update', 'engineering:delete',
       'quality:view',
       'omops:view', 'omops:create', 'omops:update',
       'dms:view',

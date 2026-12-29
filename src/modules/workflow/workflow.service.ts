@@ -1256,6 +1256,9 @@ export async function recordApprovalState(
       /** A file descriptor when the field is an upload — the signed url,
        *  name and mime so the approval screen can show the document. */
       file?: { url: string; name: string; mimetype: string };
+      /** A batch of file descriptors when the field is a multi-upload
+       *  (the DSR's site images) — previewable in the approval screen. */
+      files?: Array<{ url: string; name: string; mimetype: string }>;
     }>;
   };
 } | null> {
@@ -1311,6 +1314,31 @@ export async function recordApprovalState(
             file: { url: f.url, name: f.name || 'Document', mimetype: f.mimetype || 'application/octet-stream' },
           };
         }
+        // A multi-file upload (the DSR's `images` "Site images" batch) stores
+        // an array of file descriptors {url, name, size, mimetype}. Detect it
+        // before the table branch — which would misread the batch as empty
+        // task rows and drop the field — and carry the whole batch through so
+        // the approval screen can preview every photo, not a collapsed string.
+        if (
+          Array.isArray(v) &&
+          v.length > 0 &&
+          v.every((m) =>
+            m !== null &&
+            typeof m === 'object' &&
+            typeof (m as Record<string, unknown>).url === 'string' &&
+            !('task' in (m as Record<string, unknown>)) &&
+            !('mainTask' in (m as Record<string, unknown>)) &&
+            !('subTasks' in (m as Record<string, unknown>)),
+          )
+        ) {
+          const descs = (v as Array<{ url: string; name?: string; mimetype?: string }>).map((d) => ({
+            url: d.url,
+            name: d.name || 'File',
+            mimetype: d.mimetype || 'application/octet-stream',
+          }));
+          const n = descs.length;
+          return { label, value: `${n} file${n > 1 ? 's' : ''}`, files: descs };
+        }
         // A table field (e.g. the DSR plan-task list) is an array of objects.
         // It may arrive as a JSON string from the legacy store, so attempt
         // to parse it before falling back to a string representation.
@@ -1324,6 +1352,29 @@ export async function recordApprovalState(
           } catch { rows = []; }
         }
         if (rows.length > 0 && rows[0] && typeof rows[0] === 'object') {
+          // Collect the day's task files across all task rows so the approval
+          // screen can preview them as images/documents instead of a collapsed
+          // string. Legacy task files (per-level keys) and the new `files`
+          // column are all read, whichever shape the row carries.
+          const fileKeys = ['filesTask', 'filesSubTask', 'filesSubTaskL2', 'filesSubTaskL3', 'filesSubTaskL4', 'files'];
+          const taskFiles: Array<{ url: string; name: string; mimetype: string }> = [];
+          for (const item of rows) {
+            const r = item as Record<string, unknown>;
+            for (const k of fileKeys) {
+              const fv = r[k];
+              if (Array.isArray(fv)) {
+                for (const f of fv as Array<{ url?: string; name?: string; mimetype?: string }>) {
+                  if (f?.url) {
+                    taskFiles.push({
+                      url: f.url,
+                      name: f.name || `Task file (${taskFiles.length + 1})`,
+                      mimetype: f.mimetype || 'application/octet-stream',
+                    });
+                  }
+                }
+              }
+            }
+          }
           const lines = rows
             .map((item) => {
               const r = item as Record<string, unknown>;
@@ -1339,22 +1390,23 @@ export async function recordApprovalState(
                 .join(' / ');
               if (name === '') return null;
               const pct = String(r.percentComplete ?? r.pct ?? '').trim();
-              let line = pct !== '' ? `${name} (${pct}%)` : name;
-              const fileKeys = ['filesTask','filesSubTask','filesSubTaskL2','filesSubTaskL3','filesSubTaskL4','files'];
-              const fileParts: string[] = [];
-              for (const k of fileKeys) {
-                const fv = r[k];
-                if (Array.isArray(fv)) {
-                  for (const f of fv as Array<{ url?: string; name?: string }>) {
-                    if (f?.url) fileParts.push(f.url);
-                  }
-                }
-              }
-              if (fileParts.length > 0) line += '\n📎 ' + fileParts.join(' | ');
-              return line;
+              return pct !== '' ? `${name} (${pct}%)` : name;
             })
             .filter((s): s is string => s !== null);
-          return { label, value: lines.join('\n') };
+          // An empty task list that still carries files must not be dropped
+          // by the value filter below — fall back to a count line.
+          const text =
+            lines.length > 0
+              ? lines.join('\n')
+              : taskFiles.length > 0
+                ? `${taskFiles.length} file${taskFiles.length > 1 ? 's' : ''}`
+                : '';
+          const result: { label: string; value: string; files?: Array<{ url: string; name: string; mimetype: string }> } = {
+            label,
+            value: text,
+          };
+          if (taskFiles.length > 0) result.files = taskFiles;
+          return result;
         }
         return { label, value: v === null || v === undefined ? '' : String(v) };
       })

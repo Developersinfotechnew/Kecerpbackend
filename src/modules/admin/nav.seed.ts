@@ -360,6 +360,21 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 43,
   },
   {
+    // The KEC head-office roster tab: the employees export (name,
+    // designation, office location, status) as a register. Gated the same
+    // as Task assign — the head-office audience (super admin, director,
+    // HR) already holds ho-task:view.
+    suite: 'shared',
+    group: 'Administration',
+    path: '/registers/kec_employees',
+    label: 'KEC Employees',
+    icon: 'users',
+    description: 'KEC head-office employee roster: designation, office location, status.',
+    requiredPermission: 'ho-task:view',
+    modules: ['ho-task'],
+    sortOrder: 44,
+  },
+  {
     suite: 'shared',
     group: 'Administration',
     path: '/admin/setup',

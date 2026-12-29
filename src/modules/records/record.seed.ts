@@ -69,16 +69,10 @@ function f(
  */
 const VERIF_WORDS = ['Pending Verification', 'Verified', 'Rejected'];
 
-/**
- * CR-31: the KEC employee roster the onboarding file's "KEC employee" and
- * "Project managing team" pick from — both as multi-picks (multiSelect).
- * The names are a small editable placeholder set: the client will hand over
- * the real roster and this list is swapped for it, no UI change needed.
- */
-const KEC_EMPLOYEE_ROSTER = [
-  'K. Srinivasan', 'A. Meera', 'R. Kumar',
-  'S. Deepak', 'V. Lakshmi', 'M. Farhan',
-];
+// The onboarding file's "KEC employee" / "Project managing team" pickers no
+// longer carry a static name list: they read the KEC Employees register
+// (kec_employees) live through optionsFrom, so the real head-office roster —
+// and any employee added on that tab — flows in without a seed change.
 
 export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
   {
@@ -3461,11 +3455,15 @@ f('serviceLine', 'Service line', 'select', {
       // a file can carry more than one KEC employee, and the team is the
       // same roster with more than one name picked.
       f('introducedBy', 'KEC employee', 'multiSelect', {
-        options: KEC_EMPLOYEE_ROSTER,
+        // The real head-office roster, live from the KEC Employees register
+        // (the /registers/kec_employees tab): a new employee added there
+        // shows here without a seed change. The register's title field is
+        // the name, so the picker lists names.
+        optionsFrom: 'kec_employees',
         required: true, listColumn: true, sortOrder: 70,
       }),
       f('managingTeam', 'Project managing team (KEC employees)', 'multiSelect', {
-        options: KEC_EMPLOYEE_ROSTER,
+        optionsFrom: 'kec_employees',
         listColumn: false, sortOrder: 80,
       }),
       // One row per proprietor/partner/director. Multiple rows for
@@ -4132,6 +4130,33 @@ f('serviceLine', 'Service line', 'select', {
       f('status', 'Status', 'status', {
         options: ['Active', 'On leave', 'Left'],
         required: true, defaultValue: 'Active', align: 'right', listColumn: true, sortOrder: 70,
+      }),
+    ],
+  },
+
+  {
+    // The KEC head-office roster from the ERP employees export: who works
+    // at the Delhi head office, in what designation, and whether they are
+    // active. The "KEC Employees" tab of the shared Administration group,
+    // gated on ho-task:view like Task assign. The 40 export rows are
+    // seeded at boot (seed-sync, missing names only); day-to-day add /
+    // edit / delete happens on the register screen.
+    key: 'kec_employees',
+    label: 'KEC Employees',
+    description:
+      'The KEC head-office employee roster: name, designation, office location and active status.',
+    permissionModule: 'ho-task',
+    suite: 'shared',
+    icon: 'users',
+    refPrefix: 'KCE',
+    titleField: 'name',
+    fields: [
+      f('name', 'Employee name', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('designation', 'Designation', 'text', { listColumn: true, sortOrder: 20 }),
+      f('officeLocation', 'Office location', 'text', { listColumn: true, sortOrder: 30 }),
+      f('status', 'Status', 'status', {
+        options: ['Active', 'On leave', 'Left'],
+        required: true, defaultValue: 'Active', align: 'right', listColumn: true, sortOrder: 40,
       }),
     ],
   },
