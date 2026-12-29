@@ -278,12 +278,11 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
   const canonicalRequest = [opts.method, encodePath(opts.key), '', canonicalHeaders, signedHeaderKeys.join(','), payloadHash].join('\n');
   const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
   const signature = hmac(signingKey(creds, date, region, 's3'), stringToSign).toString('hex');
-  headers['authorization'] = [
-    'AWS4-HMAC-SHA256',
-    `Credential=${creds.accessKeyId}/${credentialScope}`,
-    `SignedHeaders=${signedHeaderKeys.join(',')}`,
-    `Signature=${signature}`,
-  ].join(' ');
+  // SigV4: algorithm, then the three components comma-separated. Plain spaces
+  // here would glue SignedHeaders into Credential's value and S3 rejects it.
+  headers['authorization'] =
+    `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${credentialScope}, `
+    + `SignedHeaders=${signedHeaderKeys.join(',')}, Signature=${signature}`;
   return { url: `https://${bucket}.s3.${region}.amazonaws.com/${encodePath(opts.key)}`, headers };
 }
 
