@@ -340,6 +340,16 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
     refPrefix: 'BQ',
     titleField: 'description',
     fields: [
+      // One BOQ document is a group of items: every line typed under the same
+      // BOQ no belongs to that document, the way an indent's item lines belong
+      // to its PR no. The desk keeps one row per item (refs, approvals and
+      // indent balances all hang off the item), so the grouping lives here as
+      // a shared number, not as a parent register.
+      f('boqNo', 'BOQ no', 'text', {
+        required: true,
+        listColumn: true,
+        sortOrder: 5,
+      }),
       f('description', 'Description', 'text', {
         required: true,
         listColumn: true,
