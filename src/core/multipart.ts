@@ -123,12 +123,19 @@ export async function saveMultipartFile(
       carry = Buffer.alloc(0);
       const nl = findBytes(pending, '\r\n');
       if (nl === -1) continue;
+      // The first CRLF closes the `--boundary` line; the rest of this chunk is
+      // the start of the part's header block. Seed the header buffer with it
+      // and clear `pending` before falling through — the header stage must not
+      // append the raw chunk a second time. That duplication was injecting
+      // the multipart envelope plus the first body bytes into the stored
+      // file, corrupting the top of every upload.
       headerBuf = take(pending, nl + 2, pending.length);
+      pending = Buffer.alloc(0);
       stage = 'headers';
     }
 
     if (stage === 'headers') {
-      headerBuf = join(headerBuf, pending);
+      headerBuf = pending.length ? join(headerBuf, pending) : headerBuf;
       const blank = findBytes(headerBuf, '\r\n\r\n');
       if (blank === -1) {
         if (headerBuf.length > MAX_HEADER_BYTES) throw new Error('multipart header too large');
