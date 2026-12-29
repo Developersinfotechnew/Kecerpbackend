@@ -565,11 +565,21 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         align: 'left',
         sortOrder: 15,
       }),
-      f('boqRef', 'BOQ ref', 'text', {
+      // The approved BOQ line this requirement buys: a live picker off the
+      // project's BOQ register (options read as the item descriptions, the
+      // row's ref is what the PR stores). No more free text that the
+      // budget check cannot join on.
+      f('boqRef', 'BOQ ref', 'select', {
         listColumn: true,
         sortOrder: 20,
+        optionsFrom: 'boq_register',
+        optionsFromScope: 'project',
       }),
-      f('quantity', 'Qty', 'text', {
+      // The quantity in the BOQ line's own unit (the boqRef picker's unit —
+      // Sq m, Kg, Rmt…), so it is a number, not free text.
+      f('quantity', 'Qty', 'number', {
+        min: 0,
+        align: 'right',
         listColumn: true,
         sortOrder: 30,
       }),
@@ -577,16 +587,22 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         listColumn: true,
         sortOrder: 40,
       }),
-      f('raisedBy', 'Raised by', 'text', {
+      // The raising engineer, picked off the KEC head-office roster register
+      // — the live names, not a typed string.
+      f('raisedBy', 'Raised by', 'select', {
         listColumn: false,
         sortOrder: 50,
+        optionsFrom: 'kec_employees',
       }),
       // DSR raise-requirement tab: the daily site report that raised this
       // requirement, so the site line and the procurement line stay linked.
-      // Written by the tab's prefill, not typed.
-      f('dsrRef', 'Raised from DSR', 'text', {
+      // A live picker off the project's DSR register — the tab's prefill
+      // still lands on it, but the form itself is pick, not type.
+      f('dsrRef', 'Raised from DSR', 'select', {
         listColumn: true,
         sortOrder: 14,
+        optionsFrom: 'dsr_entries',
+        optionsFromScope: 'project',
       }),
       // DSR Requirements tab: the task / sub task the requirement is for —
       // the level chain as picked (main › sub › deeper), not just the DSR.
@@ -624,6 +640,22 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         align: 'right',
         listColumn: true,
         sortOrder: 80,
+      }),
+      // Line items: one raised task can buy several things at once
+      // (cement bags, TMT bars, shuttering material…), each with its own
+      // description, quantity and unit. The shared form engine renders the
+      // add / remove row UI for the table; the head `item` / `quantity`
+      // fields stay for old single-line rows and for the screen that keeps
+      // reading them.
+      f('lines', 'Line items', 'table', {
+        tableColumns: ['item', 'qty', 'uom'],
+        tableColumnSpecs: [
+          { key: 'item', label: 'Item description', type: 'text' },
+          { key: 'qty', label: 'Quantity', type: 'number', min: 0 },
+          { key: 'uom', label: 'UoM', type: 'text' },
+        ],
+        listColumn: false,
+        sortOrder: 110,
       }),
       // The raising engineer attaches the requirement's support document
       // (BOQ extract, drawing, vendor quote) the same way an NCR carries
@@ -847,11 +879,21 @@ f('serviceLine', 'Service line', 'select', {
     titleField: 'item',
     fields: [
       f('item', 'RFQ number', 'text', { listColumn: true, sortOrder: 10 }),
-      f('prRef', 'PR reference', 'text', { listColumn: true, sortOrder: 20 }),
+      // The indent this RFQ is raised against: a live picker off the indents
+      // register (its title is the PR no, the link maths matches both the PR
+      // no and the register ref, so either stored value resolves).
+      f('prRef', 'PR reference', 'select', { listColumn: true, sortOrder: 20, optionsFrom: 'boq_indents' }),
       f('vendorsInvited', 'Vendors invited', 'number', { align: 'right', listColumn: true, sortOrder: 30 }),
       f('offersReceived', 'Offers received', 'number', { align: 'right', listColumn: true, sortOrder: 40 }),
       f('dueDate', 'Quotation due', 'date', { listColumn: true, sortOrder: 50 }),
-      f('boqRef', 'BOQ reference', 'text', { listColumn: false, sortOrder: 60 }),
+      // Legacy head field for pre-lines RFQ rows: the single BOQ item it
+      // asked quotes for, now a live picker off the project's BOQ register.
+      f('boqRef', 'BOQ reference', 'select', {
+        listColumn: false,
+        sortOrder: 60,
+        optionsFrom: 'boq_register',
+        optionsFromScope: 'project',
+      }),
       f('status', 'Status', 'status', {
         // 6.2: when the L1 PO for this RFQ is issued, the RFQ shows
         // Awarded — the items are marked as awarded to that vendor.
@@ -862,9 +904,14 @@ f('serviceLine', 'Service line', 'select', {
       // One RFQ covers every item it asks quotes for, so the lines live on
       // the RFQ row as a table — the same { boqRef, qty } shape the indents
       // use — and the BOQ Indent Desk's shared form prefills, filters and
-      // edits them. Old RFQ rows keep their single boqRef as before.
+      // edits them. Old RFQ rows keep their single boqRef as before. The
+      // line's item is a live picker off the project's BOQ register.
       f('lines', 'Item lines', 'table', {
         tableColumns: ['boqRef', 'qty'],
+        tableColumnSpecs: [
+          { key: 'boqRef', label: 'BOQ item', type: 'select', optionsFrom: 'boq_register', optionsFromScope: 'project' },
+          { key: 'qty', label: 'Qty', type: 'number', min: 0 },
+        ],
         listColumn: false,
         sortOrder: 90,
       }),
@@ -919,9 +966,13 @@ f('serviceLine', 'Service line', 'select', {
     refPrefix: 'RQ',
     titleField: 'vendor',
     fields: [
-      f('rfqRef', 'RFQ reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
-      f('boqRef', 'BOQ reference', 'text', { required: true, listColumn: true, sortOrder: 12 }),
-      f('vendor', 'Vendor', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      // Live pickers: the quote's RFQ comes off the RFQ register, the BOQ
+      // line off the project's BOQ register and the vendor off the vendor
+      // master — a quote typed against a non-existent ref is what broke the
+      // comparison grouping before.
+      f('rfqRef', 'RFQ reference', 'select', { required: true, listColumn: true, sortOrder: 10, optionsFrom: 'rfq_registers' }),
+      f('boqRef', 'BOQ reference', 'select', { required: true, listColumn: true, sortOrder: 12, optionsFrom: 'boq_register', optionsFromScope: 'project' }),
+      f('vendor', 'Vendor', 'select', { required: true, listColumn: true, sortOrder: 20, optionsFrom: 'vendor_master' }),
       f('quoteDate', 'Quote date', 'date', { listColumn: true, sortOrder: 30 }),
       f('validThrough', 'Valid through', 'date', { listColumn: false, sortOrder: 40 }),
       f('unitRate', 'Unit rate (₹)', 'currency', { align: 'right', required: true, listColumn: true, sortOrder: 50 }),
@@ -948,12 +999,12 @@ f('serviceLine', 'Service line', 'select', {
     refPrefix: 'TEV',
     titleField: 'rfqRef',
     fields: [
-      f('rfqRef', 'RFQ reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('rfqRef', 'RFQ reference', 'select', { required: true, listColumn: true, sortOrder: 10, optionsFrom: 'rfq_registers' }),
       f('item', 'Item / scope', 'text', { required: true, listColumn: true, sortOrder: 20 }),
       f('vendorsEvaluated', 'Vendors evaluated', 'number', { align: 'right', listColumn: true, sortOrder: 30 }),
       f('technicalScore', 'Top technical score', 'text', { listColumn: false, sortOrder: 40 }),
       f('commercialScore', 'Top commercial score', 'text', { listColumn: false, sortOrder: 50 }),
-      f('recommendedVendor', 'Recommended vendor', 'text', { required: true, listColumn: true, sortOrder: 60 }),
+      f('recommendedVendor', 'Recommended vendor', 'select', { required: true, listColumn: true, sortOrder: 60, optionsFrom: 'vendor_master' }),
       f('recommendation', 'Recommendation', 'text', { listColumn: false, sortOrder: 70 }),
       f('negotiation', 'Negotiation note', 'text', { listColumn: false, sortOrder: 80 }),
       f('status', 'Status', 'status', {
