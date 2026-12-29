@@ -269,7 +269,13 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
       .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
       .sort()
       .join('&');
-    const canonicalRequest = ['GET', canonicalUri, canonicalQuery, presignCanonical, presignKeys.join(';'), sha256Hex('')].join('\n');
+    // Presigned GET carries no x-amz-content-sha256 header (a browser cannot set
+    // it), so S3 verifies the canonical-request payload field with the literal
+    // 'UNSIGNED-PAYLOAD' — not the empty-string hash that body-carrying
+    // requests sign with. S3's SignatureDoesNotMatch debug XML prints exactly
+    // this field, so it must match S3's, byte for byte.
+    const presignPayload = 'UNSIGNED-PAYLOAD';
+    const canonicalRequest = ['GET', canonicalUri, canonicalQuery, presignCanonical, presignKeys.join(';'), presignPayload].join('\n');
     const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
     q['X-Amz-Signature'] = hmac(signingKey(creds, date, region, 's3'), stringToSign).toString('hex');
 
