@@ -345,8 +345,12 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
       // to its PR no. The desk keeps one row per item (refs, approvals and
       // indent balances all hang off the item), so the grouping lives here as
       // a shared number, not as a parent register.
+      // Not required: the Excel importer builds rows from the client's sheet
+      // headers, which carry no BOQ number — making it required would reject
+      // every imported line. The New BOQ dialog enforces the number for
+      // documents created on the desk; imported lines read as — until one is
+      // typed in Edit.
       f('boqNo', 'BOQ no', 'text', {
-        required: true,
         listColumn: true,
         sortOrder: 5,
       }),
