@@ -102,7 +102,18 @@ export async function uploadController(req: Request, res: Response): Promise<voi
   }
 
   const root = uploadRoot();
-  await mkdir(root, { recursive: true });
+  try {
+    await mkdir(root, { recursive: true });
+  } catch (err) {
+    // A non-writable upload dir (App Runner runs the container as a non-root
+    // user, so the root-owned default /app/uploads rejects mkdir with EACCES)
+    // would otherwise surface as the opaque "Something went wrong". Log the
+    // real errno server side and hand the client an actionable message.
+    logger.error({ err, root }, 'upload directory not writable');
+    throw errors.internal(
+      'Uploads are not writable on this server. Check UPLOAD_DIR and that the running user can create that folder.',
+    );
+  }
 
   let saved;
   try {
