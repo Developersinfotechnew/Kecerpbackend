@@ -201,6 +201,12 @@ interface SignOpts {
   headers?: Record<string, string>;
   /** Presign mode: seconds the link stays valid. Omit for a signed request. */
   expiresIn?: number;
+  /**
+   * Hex SHA-256 of the request payload, sent (and signed) as the
+   * `x-amz-content-sha256` header — S3 rejects a SigV4 request without it.
+   * Omit for GETs; the literal 'UNSIGNED-PAYLOAD' is used when absent.
+   */
+  payloadHash?: string;
 }
 
 /**
@@ -215,13 +221,18 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
   const amzDate = isoStamp(date);
   const dateStamp = date.toISOString().slice(0, 10);
 
+  const payloadHash = opts.payloadHash ?? 'UNSIGNED-PAYLOAD';
   const headers: Record<string, string> = {
     host,
     'x-amz-date': amzDate,
+    // S3 rejects a SigV4 request missing this header; the PUT caller passes
+    // the payload's real SHA-256 (SignOpts.payloadHash), so it is signed and
+    // actually sent.
+    'x-amz-content-sha256': payloadHash,
   };
   if (creds.sessionToken) headers['x-amz-security-token'] = creds.sessionToken;
-  // Caller-supplied headers join the signed set. The PUT caller passes
-  // content-length matching the fixed-length body, so it is signed and present.
+  // Caller-supplied headers join the signed set. They are returned in the
+  // headers record the caller fetches with, so every signed header is sent.
   for (const [k, v] of Object.entries(opts.headers ?? {})) headers[k.toLowerCase()] = v;
 
   const signedHeaderKeys = Object.keys(headers).sort();
@@ -261,9 +272,10 @@ async function sign(creds: AwsCreds, opts: SignOpts): Promise<{ url: string; hea
     return { url: `https://${bucket}.s3.${region}.amazonaws.com/${encodePath(opts.key)}?${query}`, headers: {} };
   }
 
-  // Normal signed request: sign the actual headers, payload UNSIGNED (S3
-  // accepts the literal token, which is what a streamed fetch body gives).
-  const canonicalRequest = [opts.method, encodePath(opts.key), '', canonicalHeaders, signedHeaderKeys.join(','), 'UNSIGNED-PAYLOAD'].join('\n');
+  // Normal signed request: sign the actual headers. For the PUT the payload
+  // hash is the real SHA-256 of the body, so S3 verifies integrity end to
+  // end; requests with no body sign the empty-string hash.
+  const canonicalRequest = [opts.method, encodePath(opts.key), '', canonicalHeaders, signedHeaderKeys.join(','), payloadHash].join('\n');
   const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
   const signature = hmac(signingKey(creds, date, region, 's3'), stringToSign).toString('hex');
   headers['authorization'] = [
@@ -324,14 +336,14 @@ export async function uploadObject(
   // Content-Length, which breaks SigV4 verification for a signed length; a
   // fixed-length Buffer never does.
   const bytes = await readFile(localPath);
-  // content-length is NOT signed: S3 does not require it, and whether undici's
-  // fetch actually emits the header for a Buffer body is not something a signed
-  // canonical request can depend on. The body is a fixed-length Buffer, so undici
-  // sets the real content-length on the wire; we just don't make it part of the
-  // signature.
+  // Hash the exact bytes sent (the fixed-length Buffer body) so the signed
+  // x-amz-content-sha256 matches the wire payload; content-length is not
+  // signed — undici sets it from the Buffer.
+  const contentSha256 = createHash('sha256').update(bytes).digest('hex');
   const signed = await sign(creds, {
     method: 'PUT',
     key,
+    payloadHash: contentSha256,
     headers: {
       'content-type': mimetype || 'application/octet-stream',
       'content-disposition': 'inline',
