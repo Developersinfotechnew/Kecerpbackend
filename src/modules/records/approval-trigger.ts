@@ -36,12 +36,31 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     workflowKey: 'purchase_requirement',
     amountField: 'value',
     toRupees: 100_000,
-    // A requirement raised off a DSR report (it carries a dsrRef) walks the
-    // DSR sign-off ladder — site engineer, project engineer, PM — rather than
-    // the full procurement / management chain, and graduates into the BOQ
-    // register when that chain clears (createBoqLineFromRequirement). An
-    // ordinary procurement requirement keeps the standard PR chain.
-    route: (rec) => (String(rec.data?.dsrRef ?? '').trim() !== '' ? 'dsr_approval' : undefined),
+    // Three routes off the same register, decided by what the row carries:
+    //
+    // 1. Tied to an existing BQ line AND raised off a DSR (both dsrRef and
+    //    boqRef set): the DSR sign-off ladder — site engineer, project
+    //    engineer, PM — which graduates the requirement into that BQ line
+    //    when the chain clears (createBoqLineFromRequirement).
+    //
+    // 2. No BQ line at all (boqRef empty — the equipment is not in the BOQ
+    //    yet, i.e. an **indent** / equipment requirement): it rides the
+    //    **BOQ approval flow** (site engineer -> commercial / finance ->
+    //    PM director). This is deliberate — the standard PR chain has no
+    //    commercial/finance step, so an indent would skip commercial and
+    //    the operator asked for the BOQ flow instead, so commercial
+    //    actually reviews it. After it clears it proceeds through the
+    //    normal PR -> RFQ -> PO pipeline, exactly like a normal BOQ line.
+    //
+    // 3. Tied to a BQ line but not raised off a DSR: the standard PR chain
+    //    (site engineer -> PM -> procurement / management).
+    route: (rec) => {
+      const dsr = String(rec.data?.dsrRef ?? '').trim();
+      const boq = String(rec.data?.boqRef ?? '').trim();
+      if (dsr !== '' && boq !== '') return 'dsr_approval';
+      if (boq === '') return 'boq_approval';
+      return undefined;
+    },
   },
   purchase_orders: {
     workflowKey: 'po_approval',
@@ -376,11 +395,18 @@ export async function startApprovalForRecord(
     // A purchase requirement in its approval chain moves its stage to
     // Commercial approval the moment it opens: the in-flight stage, one run
     // below the Mgmt approval stage that approval sets. Site requirement is
-    // the pre-chain stage. A DSR-raised requirement rides the dsr_approval
+    // the pre-chain stage. This covers both the standard PR chain and the
+    // BOQ-flow route an indent (no BQ line) now rides — either way the
+    // requirement is parked with commercial, so it reads the in-flight
+    // stage. A DSR-raised, BQ-tied requirement rides the dsr_approval
     // chain, whose steps are site / project engineer / PM — it stays on the
     // Site requirement stage while parked and graduates to the BOQ register
     // on final approval instead of walking the management ladder.
-    if (result.id && typeKey === 'purchase_requirements' && workflowKey === 'purchase_requirement') {
+    if (
+      result.id &&
+      typeKey === 'purchase_requirements' &&
+      (workflowKey === 'purchase_requirement' || workflowKey === 'boq_approval')
+    ) {
       record.data = { ...(record.data as Record<string, unknown>), stage: 'Commercial approval' };
       await record.save();
     }
@@ -537,10 +563,16 @@ export async function startChainForRecord(
       { typeKey, ref: record.ref, deletedAt: null },
       { $set: { 'data.status': 'In progress' } },
     ).exec();
-  } else if (result.id && typeKey === 'purchase_requirements' && workflowKey === 'purchase_requirement') {
-    // The standard PR chain only: a DSR-raised requirement rides dsr_approval
-    // and keeps its Site requirement stage (it graduates to the BOQ register
-    // on final approval, not the management ladder).
+  } else if (
+    result.id &&
+    typeKey === 'purchase_requirements' &&
+    (workflowKey === 'purchase_requirement' || workflowKey === 'boq_approval')
+  ) {
+    // The standard PR chain and the indent's BOQ-flow route: either way the
+    // requirement parks with commercial, so it reads the in-flight stage.
+    // A DSR-raised requirement rides dsr_approval and keeps its Site
+    // requirement stage (it graduates to the BOQ register on final
+    // approval, not the management ladder).
     await DataRecord.updateOne(
       { typeKey, ref: record.ref, deletedAt: null },
       { $set: { 'data.stage': 'Commercial approval' } },

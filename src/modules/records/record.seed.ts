@@ -652,11 +652,17 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
       // fields stay for old single-line rows and for the screen that keeps
       // reading them.
       f('lines', 'Line items', 'table', {
-        tableColumns: ['item', 'qty', 'uom'],
+        tableColumns: ['item', 'qty', 'uom', 'files'],
         tableColumnSpecs: [
           { key: 'item', label: 'Item description', type: 'text' },
           { key: 'qty', label: 'Quantity', type: 'number', min: 0 },
           { key: 'uom', label: 'UoM', type: 'text' },
+          // Per-line upload (site-image / drawing / quote attached to the
+          // line, not just the requirement head): the table engine's files
+          // column — one RowFileCard per row, descriptors stacked on the
+          // row. The approval screen's gallery already collects row `files`
+          // keys, so they surface in Details.
+          { key: 'files', label: 'Attach document', type: 'files' },
         ],
         listColumn: false,
         sortOrder: 110,

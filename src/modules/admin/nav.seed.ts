@@ -581,6 +581,29 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 121,
   },
   {
+    // Equipment requirement — the site's word for an indent: equipment the
+    // site engineer found he needs that is not in the approved BOQ. Its own
+    // screen (/epc/equipment-req): a focused register that RAISES the
+    // indent as a purchase requirement — item, priority, required-by,
+    // raised-by and free item lines (the item need not exist in the BOQ,
+    // which is what an indent is). No boqRef, so the backend routes it
+    // down the full procurement chain (site → PM → Procurement / Mgmt) and
+    // on through RFQ → PO. Deliberately NOT the DSR Requirements screen
+    // (that one buys against an existing BQ line) and NOT the Indents / PR
+    // desk row (that one tracks indents against the BOQ balance).
+    suite: 'epc',
+    group: 'Execution',
+    path: '/epc/equipment-req',
+    label: 'Equipment Req',
+    icon: 'cart',
+    description: 'Equipment not yet in the BOQ — raised as an indent / PR, full procurement chain.',
+    requiredPermission: 'procurement:view',
+    modules: ['procurement'],
+    // Ties the same 121 band; the label tie-break puts it between
+    // DSR Requirements (D) and Indents / PR (I).
+    sortOrder: 121,
+  },
+  {
     suite: 'epc',
     group: 'Execution',
     path: '/epc/boq-indent?lens=execution&tab=pr',

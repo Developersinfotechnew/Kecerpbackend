@@ -85,11 +85,13 @@ export async function backfillMissingApprovals(): Promise<void> {
         const full = await DataRecord.findById(record._id).exec();
         if (full && !full.data.approvalId) {
           full.data.approvalId = result.id;
-          // Standard PR chain only: a DSR requirement keeps its Site
-          // requirement stage, it graduates to the BOQ register on approval.
+          // Standard PR chain and the indent's BOQ-flow route: either way the
+          // requirement parks with commercial. A DSR-tied requirement keeps
+          // its Site requirement stage; it graduates to the BOQ register on
+          // approval.
           if (
             record.typeKey === 'purchase_requirements' &&
-            workflowKey === 'purchase_requirement' &&
+            (workflowKey === 'purchase_requirement' || workflowKey === 'boq_approval') &&
             !full.data.stage
           ) {
             full.data.stage = 'Commercial approval';

@@ -526,3 +526,166 @@ export async function createBoqLineFromRequirement(params: {
     );
   }
 }
+
+/**
+ * CR-11 / commercial hand-off: an indent (a `purchase_requirements` row that
+ * carries no DSR and no BQ line) cleared the BOQ-flow chain — commercial
+ * review is done. It graduates into the commercial `boq_indents` register,
+ * the same way a DSR requirement graduates into the BOQ register: one indent
+ * row per requirement, item lines carried over, the commercial side gets its
+ * own document to price, run the RFQ against (`rfq_registers.prRef`) and
+ * follow through to PO.
+ *
+ * `createRecord` hands out the next sequence ref (`IND-00NN`), so the row's
+ * register ref is not known before the write; the requirement's PR ref rides
+ * along as the document's PR number (`prNo`), exactly as a manual indent's
+ * operator types it. Idempotent: the marker is a live ref check, so a
+ * re-run chain graduates once. Best-effort like the DSR hook — a failure
+ * logs; the approval itself already landed.
+ */
+export async function createIndentFromRequirement(params: {
+  prRef: string;
+  projectId: Types.ObjectId | null;
+  actor: Actor;
+}): Promise<void> {
+  try {
+    const pr = await DataRecord.findOne({
+      typeKey: 'purchase_requirements',
+      ref: params.prRef,
+      deletedAt: null,
+    })
+      .select('data projectId')
+      .exec();
+    if (!pr) return;
+    const prd = pr.data as Record<string, unknown>;
+
+    // Only the plain indent graduates: a DSR requirement (graduated into the
+    // BOQ register by the DSR chain) and a BQ-tied requirement (standard PR
+    // flow) must not gain a duplicate commercial indent of themselves.
+    if (String(prd.dsrRef ?? '').trim() !== '') return;
+    if (String(prd.boqRef ?? '').trim() !== '') return;
+
+    // Already graduated? The marker is the graduated indent's register ref;
+    // a second completion of the chain must not raise it again.
+    const prdRefs: string[] = Array.isArray(prd.graduatedToBoq)
+      ? prd.graduatedToBoq.map(String)
+      : [];
+    const live = await DataRecord.find({
+      typeKey: 'boq_indents',
+      ref: { $in: prdRefs },
+      deletedAt: null,
+    }).select('ref').exec();
+    if (live.length > 0) return;
+
+    // One line per item, the same shape the desk's own dialog stores:
+    // { boqRef, qty }. Indent items are not on the BOQ (that is what an
+    // indent is), so the lines carry their own description and UoM on top of
+    // the boqRef key the desk's line-join understands; the head item is the
+    // fallback for legacy single-line rows.
+    const num = (v: unknown): number | undefined => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : undefined;
+    };
+    const gradItems: { boqRef: string; qty: number; description: string; unit: string }[] = [];
+    const rawLines = prd.lines;
+    if (Array.isArray(rawLines) && rawLines.length > 0) {
+      for (const l of rawLines) {
+        const r = (l ?? {}) as Record<string, unknown>;
+        const item = String(r.item ?? '').trim();
+        if (item === '') continue;
+        const qty = num(r.qty) ?? 1;
+        gradItems.push({
+          boqRef: params.prRef,
+          qty,
+          description: item,
+          unit: String(r.uom ?? '').trim(),
+        });
+      }
+    }
+    if (gradItems.length === 0) {
+      const head = String(prd.item ?? '').trim();
+      if (head !== '') {
+        gradItems.push({
+          boqRef: params.prRef,
+          qty: num(prd.quantity) ?? 1,
+          description: head,
+          unit: '',
+        });
+      }
+    }
+    if (gradItems.length === 0) return;
+
+    const estValue = num(prd.value);
+
+    const indentsType = await getTypeOrFail('boq_indents');
+    const indent = await createRecord(
+      indentsType,
+      {
+        projectId: pr.projectId ?? params.projectId ?? null,
+        data: {
+          // The requirement's PR number is the document's PR no — the desk
+          // shows it in its first column and the RFQ screen links its `prRef`
+          // back to this row's prNo / ref.
+          prNo: params.prRef,
+          date: new Date().toISOString().slice(0, 10),
+          ...(prd.requiredBy ? { needBy: String(prd.requiredBy).slice(0, 10) } : {}),
+          ...(prd.raisedBy ? { raisedBy: String(prd.raisedBy) } : {}),
+          // The desk's indent priorities are Low / Normal / Urgent; a
+          // requirement's High / Medium / Low maps down to that ladder.
+          priority:
+            String(prd.priority ?? '').trim() === 'High'
+              ? 'Urgent'
+              : String(prd.priority ?? '').trim() === 'Low'
+                ? 'Low'
+                : 'Normal',
+          // Value (₹L) → the register's ₹ currency field. Blank when the
+          // site left it — commercial prices it from here.
+          ...(estValue !== undefined ? { estValue: estValue * 100000 } : {}),
+          remarks:
+            `Equipment requirement ${params.prRef} (equipment not in the BOQ) — ` +
+            `approved through the BOQ flow: commercial review, PM sanction.`,
+          status: 'Submitted',
+          lines: gradItems,
+        },
+      },
+      params.actor,
+    );
+
+    // Marker: the requirement's own DSR tab and the desk's PR picker read
+    // this back — the DSR-side graduation uses the same list.
+    prd.graduatedToBoq = [String(indent.ref)];
+    pr.data = prd;
+    pr.markModified('data');
+    await pr.save();
+
+    // The commercial desk owns the indent register, so it pings when a
+    // requirement graduates into it — the audience the DSR graduation
+    // notifies.
+    const owners = await (await import('../admin/user.model.js')).User.find(
+      { roleName: 'commercialfinance', deletedAt: null },
+    ).select('id name email').exec();
+    for (const owner of owners) {
+      await notify({
+        recipientId: String(owner.id),
+        recipientEmail: owner.email,
+        actorId: params.actor.id,
+        actorEmail: params.actor.email,
+        actorName: params.actor.name,
+        action: 'forwarded',
+        entity: 'boq_indents',
+        entityId: String(indent.ref),
+        remark: `Equipment requirement ${params.prRef} approved — it graduated into the indent register as ${indent.ref} for commercial processing.`,
+      });
+    }
+
+    logger.info(
+      { pr: params.prRef, indent: String(indent.ref), lines: gradItems.length },
+      'requirement graduated into the indent register',
+    );
+  } catch (err) {
+    logger.warn(
+      { pr: params.prRef, err: String(err) },
+      'requirement -> indent graduation failed',
+    );
+  }
+}

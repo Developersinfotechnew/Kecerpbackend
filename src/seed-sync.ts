@@ -768,7 +768,16 @@ async function syncNavEntries(): Promise<void> {
   // duplicate. It lived in the DB, not the seed, so the register prune
   // above never saw it; deactivate it on boot. Deactivate, not delete —
   // the /epc/project-planner redirect page still serves any old deep link.
-  const OBSOLETE_NAV_PATHS = ['/epc/project-planner'];
+  // "Equipment Req" shipped first as a query alias of DSR Requirements
+  // (/epc/dsr-prs?tab=equipment), then briefly as a shortcut onto the Indent
+  // Desk's PR tab (/epc/boq-indent?lens=execution&tab=pr&eq=1); it is now
+  // its own screen (/epc/equipment-req, back in the seed), so both former
+  // Equipment-Req rows are duplicates to retire.
+  const OBSOLETE_NAV_PATHS = [
+    '/epc/project-planner',
+    '/epc/dsr-prs?tab=equipment',
+    '/epc/boq-indent?lens=execution&tab=pr&eq=1',
+  ];
   const stale = await NavEntry.find({
     path: { $in: OBSOLETE_NAV_PATHS },
     isActive: true,

@@ -22,6 +22,7 @@ import {
   certifyMilestonePayment,
   raisePurchaseRequirementForMilestone,
   createBoqLineFromRequirement,
+  createIndentFromRequirement,
 } from './document-flow.service.js';
 import { createProjectFromOnboarding, parseServiceSelection } from '../records/onboarding.service.js';
 import { applyServiceLines } from '../project/project.service.js';
@@ -298,6 +299,24 @@ async function skipCreatorOwnedStep(
         );
       }
     }
+    // An indent (no DSR, no BQ line) that cleared the BOQ-flow chain
+    // graduates the same way: into the commercial indent register, so the
+    // commercial side picks it up as its own document. No-op when the row
+    // is a DSR or BQ-tied requirement or already graduated.
+    if (instance.workflowKey === 'boq_approval' && instance.entity === 'purchase_requirements') {
+      try {
+        await createIndentFromRequirement({
+          prRef: instance.entityId,
+          projectId: (instance.projectId ?? null) as unknown as Types.ObjectId | null,
+          actor: { id: resubmitterId, email: resubmitterEmail, name: user.name ?? '' },
+        });
+      } catch (err) {
+        logger.warn(
+          { instance: String(instance._id), err: String(err) },
+          'indent -> commercial graduation failed',
+        );
+      }
+    }
   }
   await instance.save();
 }
@@ -478,6 +497,22 @@ export async function act(input: ActInput): Promise<{
             logger.warn(
               { instance: String(instance._id), err: String(err) },
               'DSR requirement -> BOQ graduation failed',
+            );
+          }
+        }
+        // The auto-cleared indent graduates to commercial too — whichever
+        // path cleared the chain, the hand-off happens once.
+        if (workflow.key === 'boq_approval' && instance.entity === 'purchase_requirements') {
+          try {
+            await createIndentFromRequirement({
+              prRef: instance.entityId,
+              projectId: (instance.projectId ?? null) as unknown as Types.ObjectId | null,
+              actor: { id: String(input.actorId), email: input.actorEmail, name: input.actorName ?? '' },
+            });
+          } catch (err) {
+            logger.warn(
+              { instance: String(instance._id), err: String(err) },
+              'indent -> commercial graduation failed',
             );
           }
         }
@@ -703,6 +738,33 @@ export async function act(input: ActInput): Promise<{
           logger.warn(
             { instance: String(instance._id), err: String(err) },
             'DSR requirement -> BOQ graduation failed',
+          );
+        }
+      }
+      // An indent (equipment requirement, no DSR, no BQ line) that cleared
+      // the BOQ-flow chain graduates into the commercial indent register,
+      // the same hand-off the DSR chain gives the BOQ register. The hook is
+      // a no-op for BQ-tied or DSR requirements and for re-runs (live ref
+      // check on the graduatedToBoq marker).
+      if (
+        workflow.key === 'boq_approval' &&
+        instance.entity === 'purchase_requirements' &&
+        mapped === 'approved'
+      ) {
+        try {
+          await createIndentFromRequirement({
+            prRef: instance.entityId,
+            projectId: (instance.projectId ?? null) as unknown as Types.ObjectId | null,
+            actor: {
+              id: String(input.actorId),
+              email: input.actorEmail,
+              name: input.actorName ?? '',
+            },
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'indent -> commercial graduation failed',
           );
         }
       }
@@ -1536,9 +1598,20 @@ export async function recordApprovalState(
           const lines = rows
             .map((item) => {
               const r = item as Record<string, unknown>;
-              // New rows carry the on-demand sub task list on `subTasks`;
-              // older rows keep the legacy level keys. Flatten whichever
-              // shape is present into the one " / "-joined name line.
+              // A BOQ / requirement line item carries item/qty/uom, not a
+              // task chain — render it as "item · qty uom" so the approval
+              // screen shows the requirement's own BQ lines instead of
+              // dropping them (the task branch below would read '' and skip).
+              const itemText = String(r.item ?? '').trim();
+              if (itemText !== '') {
+                const qty = String(r.qty ?? '').trim();
+                const uom = String(r.uom ?? '').trim();
+                const detail = [qty, uom].filter((s) => s !== '').join(' ');
+                return detail !== '' ? `${itemText} · ${detail}` : itemText;
+              }
+              // Task lines: new rows carry the on-demand sub task list on
+              // `subTasks`; older rows keep the legacy level keys. Flatten
+              // whichever shape is present into the one " / "-joined name line.
               const subs: string[] = Array.isArray(r.subTasks)
                 ? (r.subTasks as unknown[]).map((s) => String(s ?? '').trim()).filter((s) => s !== '')
                 : [String(r.subTask ?? ''), String(r.subTaskL2 ?? ''), String(r.subTaskL3 ?? ''), String(r.subTaskL4 ?? ''), String(r.activity ?? '')].map((s) => s.trim()).filter((s) => s !== '');
@@ -2629,15 +2702,21 @@ async function syncRecordStatus(
   // PR rows track their pipeline in data.stage, not data.status — the
   // register has no status field, so the generic sync below would write a
   // key the screen never reads. A standard-ladder PR that clears its chain
-  // reads Mgmt approval (the top of the ladder); a DSR-raised requirement
-  // rode the DSR sign-off chain, and its ladder ends in the terminal
-  // Approved word — it has graduated into the BOQ register, not moved on
-  // to RFQs. Rejection or a return sends the requirement back to Site
-  // requirement for rework and re-raise either way.
+  // reads Mgmt approval (the top of the ladder, next stop RFQ). Two
+  // routes end in the terminal Approved word instead: a DSR-raised,
+  // BQ-tied requirement rode the DSR sign-off chain and graduated into the
+  // BOQ register, and an indent (no BQ line) that rode the BOQ flow has
+  // its review finished — the equipment requirement itself is done, and
+  // the item enters procurement as a fresh PR / RFQ rather than moving
+  // up this ladder. Rejection or a return sends the requirement back to
+  // Site requirement for rework and re-raise either way.
   if (instance.entity === 'purchase_requirements') {
-    const dsrRouted = instance.workflowKey === 'dsr_approval';
+    const settledWord =
+      instance.workflowKey === 'dsr_approval' || instance.workflowKey === 'boq_approval'
+        ? 'Approved'
+        : 'Mgmt approval';
     const prMap: Record<string, string> = {
-      approved: dsrRouted ? 'Approved' : 'Mgmt approval',
+      approved: settledWord,
       rejected: 'Site requirement',
       returned: 'Site requirement',
     };
