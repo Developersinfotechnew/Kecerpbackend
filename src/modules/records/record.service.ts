@@ -649,24 +649,44 @@ export async function syncPoFromGrn(record: IRecord): Promise<void> {
   const poRef = String(data.poRef ?? '').trim();
   if (!poRef) return;
 
-  // All GRN rows against this PO that inspected good, this one included.
+  // All GRN rows against this PO that inspected good, this one included —
+  // every receipt word in the GRN's own project, so a GRN saved under the
+  // PO's picker label (its item) still lands in the PO's total.
   const receipts = await DataRecord.find({
     typeKey: 'goods_receipts',
-    'data.poRef': poRef,
+    'data.poRef': { $ne: '' },
+    ...(record.projectId ? { projectId: record.projectId } : {}),
     deletedAt: null,
     'data.status': { $in: ['Accepted', 'Part accepted'] },
   })
     .select('data')
     .exec();
-  const receivedTotal = receipts.reduce((sum, r) => sum + Number(r.data?.quantity ?? 0), 0);
+  const words = new Map<string, number>();
+  for (const r of receipts) {
+    const w = String(r.data?.poRef ?? '').trim();
+    if (w) words.set(w, (words.get(w) ?? 0) + Number(r.data?.quantity ?? 0));
+  }
 
+  // The CR order behind the word: its register ref, series number, or — for
+  // a GRN saved under the PO's picker label — the item text itself.
   const po = await DataRecord.findOne({
     typeKey: 'raise_po',
     deletedAt: null,
-    $or: [{ 'data.poNo': poRef }, { ref: poRef }],
+    $or: [{ 'data.poNo': poRef }, { ref: poRef }, { 'data.item': poRef }],
   })
     .select('data')
     .exec();
+  if (!po) {
+    logger.warn({ grn: record.ref, poRef }, 'GRN PO roll-up: PO not found, skipped');
+    return;
+  }
+
+  const receivedTotal =
+    words.get(poRef) ??
+    words.get(po.ref) ??
+    words.get(String(po.data?.item ?? '').trim()) ??
+    words.get(String(po.data?.poNo ?? '').trim()) ??
+    0;
   if (!po) {
     logger.warn({ grn: record.ref, poRef }, 'GRN PO roll-up: PO not found, skipped');
     return;
@@ -681,6 +701,315 @@ export async function syncPoFromGrn(record: IRecord): Promise<void> {
     await DataRecord.updateOne({ _id: po._id }, { $set: patch }).exec();
   } catch (err) {
     logger.warn({ grn: record.ref, poRef, err: String(err) }, 'GRN PO roll-up failed');
+  }
+}
+
+/**
+ * The next process after a PO is raised: the order's delivery moves into
+ * the expediting log. This opens that row — one per PO, idempotent — and
+ * stamps the link back on the PO, so the expediting register and the order
+ * stay one record of the delivery. A hand-opened expediting row against the
+ * PO is reused, not duplicated. Best-effort: a failure logs, and the
+ * expediting row is still openable by hand.
+ *
+ * Two triggers open it: the PO's approval chain clearing (the primary one —
+ * an approved order is in the delivery process, vendor word or not) and the
+ * vendor's 'Accepted' acknowledgement (the secondary one, which still fires
+ * for an order that was approved before this behaviour existed — the
+ * expeditingRef stamp keeps both triggers a one-shot).
+ */
+export async function openExpeditingForPo(record: IRecord, actor: Actor): Promise<void> {
+  const data = record.data as Record<string, unknown>;
+
+  // Idempotent: a PO already stamped with its expediting link is done.
+  if (String(data.expeditingRef ?? '').trim() !== '') return;
+
+  try {
+    const expType = await RecordType.findOne({ key: 'expediting_logs', deletedAt: null }).exec();
+    if (!expType) {
+      logger.warn({ po: record.ref }, 'expediting_logs register missing, no expediting row opened');
+      return;
+    }
+
+    const poRef = record.ref;
+    const item = String(data.item ?? '').trim() || poRef;
+    const serviceLine = String(data.serviceLine ?? '').trim() || 'EPC';
+    const expData: Record<string, unknown> = {
+      poRef,
+      serviceLine,
+      item,
+      vendor: String(data.vendor ?? ''),
+      status: 'On track',
+    };
+    // The promise/expected dates ride from the PO so the log starts honest.
+    const promised = data.promised;
+    if (promised !== undefined && promised !== null && String(promised).trim() !== '') expData.promisedDate = promised;
+    const delivery = data.deliveryDate;
+    if (delivery !== undefined && delivery !== null && String(delivery).trim() !== '') expData.expectedDate = delivery;
+
+    // A hand-opened expediting row against this PO is reused, not duplicated.
+    const existing = await DataRecord.findOne({
+      typeKey: 'expediting_logs',
+      'data.poRef': poRef,
+      deletedAt: null,
+    }).exec();
+
+    let expRow: IRecord;
+    if (existing) {
+      const ed = existing.data as Record<string, unknown>;
+      const patch: Record<string, unknown> = {};
+      if (String(ed.vendor ?? '').trim() === '') patch.vendor = expData.vendor;
+      if (String(ed.item ?? '').trim() === '') patch.item = item;
+      if (Object.keys(patch).length > 0) {
+        await DataRecord.updateOne({ _id: existing._id }, { $set: patch }).exec();
+      }
+      expRow = existing;
+    } else {
+      const seq = await nextSeq(expType.key);
+      expRow = await DataRecord.create({
+        typeKey: expType.key,
+        seq,
+        ref: formatRef(expType.refPrefix, seq),
+        projectId: record.projectId,
+        clientId: record.clientId,
+        data: expData,
+        createdBy: actor,
+        updatedBy: actor,
+      });
+    }
+
+    // Stamp the link back on the PO so the register and the log agree.
+    data.expeditingRef = expRow.ref;
+    record.markModified('data');
+    await record.save();
+
+    logger.info({ po: poRef, exp: expRow.ref }, 'expediting row opened from PO vendor acceptance');
+  } catch (err) {
+    logger.warn({ po: record.ref, err: String(err) }, 'expediting row auto-open from PO acceptance failed');
+  }
+}
+
+/**
+ * The delivery side of the GRN roll-up: syncPoFromGrn books received
+ * quantity onto the raise_po register; this one covers the two live
+ * registers the acknowledgement tab runs on. A GRN accepted against a PO
+ * moves that order's received percentage and delivery word forward — and
+ * stamps the arrival and the receipt link onto the PO's expediting row — so
+ * the "Received" bar, the Delivered word and the delivery tracker all follow
+ * the goods. Idempotent: the totals recompute from every accepted GRN row,
+ * so an edit or a re-save settles to the same state. Best-effort like the
+ * GRN roll-up itself: a failure logs, never fails the GRN save.
+ */
+/**
+ * Resolve the GRN's PO reference word to the live purchase_orders row.
+ *
+ * The GRN's PO picker is live and project-scoped: it offers the purchase-order
+ * rows and stores the row's picker label — the PO's item, its titleField.
+ * Old receipts carry the register ref or the series number instead. Every
+ * matcher therefore accepts all three words and returns the aliases that
+ * receipt-grouping queries need.
+ */
+export async function resolveGrnPoAliases(
+  grnPoRef: string,
+  projectId?: string,
+): Promise<{ po: IRecord | null; aliases: string[] }> {
+  const word = grnPoRef.trim();
+  const or: Array<Record<string, unknown>> = [
+    { ref: word },
+    { 'data.poNo': word },
+    { 'data.item': word },
+  ];
+  if (projectId) or.push({ projectId });
+  const po = await DataRecord.findOne({
+    typeKey: 'purchase_orders',
+    $or: or,
+    deletedAt: null,
+  })
+    .select('ref data')
+    .exec() as unknown as IRecord | null;
+  if (!po) return { po: null, aliases: [word] };
+  const aliases = new Set<string>([word, po.ref]);
+  const series = String(po.data.poNo ?? '').trim();
+  if (series) aliases.add(series);
+  return { po, aliases: [...aliases] };
+}
+
+export async function syncPoRegistersFromGrn(record: IRecord): Promise<void> {
+  const data = record.data as Record<string, unknown>;
+  const grnPoRef = String(data.poRef ?? '').trim();
+  if (!grnPoRef) return;
+
+  try {
+    // The live order behind this GRN: by its picker label (item), its
+    // register ref, or its series number.
+    const { po, aliases } = await resolveGrnPoAliases(
+      grnPoRef,
+      record.projectId ? String(record.projectId) : undefined,
+    );
+
+    const keys = new Set<string>([grnPoRef]);
+    if (po) {
+      for (const a of aliases) keys.add(a);
+    }
+
+    // Everything received for this PO, this GRN included.
+    const receipts = await DataRecord.find({
+      typeKey: 'goods_receipts',
+      'data.poRef': { $in: [...keys] },
+      'data.status': { $in: ['Accepted', 'Part accepted'] },
+      deletedAt: null,
+    })
+      .select('ref data')
+      .exec();
+    if (receipts.length === 0) return;
+    const receivedTotal = receipts.reduce((sum, r) => sum + Number(r.data?.quantity ?? 0), 0);
+
+    if (po) {
+      const poData = po.data as Record<string, unknown>;
+      const poQty = Number(poData.qty ?? 0);
+      const patch: Record<string, unknown> = {
+        'data.receivedPct': poQty > 0 ? Math.min(100, Math.round((receivedTotal / poQty) * 100)) : 0,
+      };
+      // Delivery words follow the goods; the order-state words (draft, in
+      // approval, cancelled) do not — only an in-flight delivery state moves.
+      const status = String(poData.status ?? '');
+      const IN_PROGRESS = new Set(['In production', 'Part received', 'On track', 'Delayed']);
+      if (IN_PROGRESS.has(status) || status === '') {
+        patch['data.status'] = poQty > 0 && receivedTotal >= poQty ? 'Delivered' : 'Part received';
+      }
+      await DataRecord.updateOne({ _id: po._id }, { $set: patch }).exec();
+    }
+
+    // The delivery tracker: the PO's expediting row books the arrival and the
+    // receipt link, and moves to Delivered only when the order is fully
+    // received — a partial landing keeps the delivery's own word. An
+    // escalation keeps its word too: goods landing does not clear a delay
+    // that was escalated.
+    const fullyReceived =
+      po !== null && Number((po.data as Record<string, unknown>).qty ?? 0) > 0 &&
+      receivedTotal >= Number((po.data as Record<string, unknown>).qty ?? 0);
+    const arrival = data.receivedOn;
+    const expPatch: Record<string, unknown> = { 'data.grnRef': record.ref };
+    if (arrival !== undefined && arrival !== null && String(arrival).trim() !== '') {
+      expPatch['data.actualArrival'] = arrival;
+    }
+    if (fullyReceived) expPatch['data.status'] = 'Delivered';
+    await DataRecord.updateMany(
+      {
+        typeKey: 'expediting_logs',
+        'data.poRef': { $in: po ? aliases : [grnPoRef] },
+        'data.status': { $in: ['On track', 'Dispatched', 'Delayed'] },
+        deletedAt: null,
+      },
+      { $set: expPatch },
+    ).exec();
+  } catch (err) {
+    logger.warn({ grn: record.ref, poRef: grnPoRef, err: String(err) }, 'GRN delivery roll-up failed');
+  }
+}
+
+/**
+ * The payment side of the delivery chain: a GRN that verified goods —
+ * accepted, or part-accepted as a progress delivery — is what a vendor
+ * payment is released against. This opens the vendor payment release row
+ * (one per GRN, idempotent) with the PO, vendor and receipt linked, and
+ * starts its approval chain so the register reads Under approval at a
+ * glance. The release then rides the normal matrix: Commercial/Finance
+ * clears, PMD or CEO sanctions by band. Best-effort like the delivery
+ * roll-up: a failure logs and leaves the GRN intact, so the payment row is
+ * still raisable by hand.
+ *
+ * The chain open is a deferred import: the approval bridge sits upstream of
+ * this module in the import graph (approval-trigger -> workflow.service ->
+ * record.service), so a static require would cycle; a dynamic one resolves
+ * after this module is fully evaluated.
+ */
+export async function openVendorPaymentFromGrn(record: IRecord, actor: Actor): Promise<void> {
+  const data = record.data as Record<string, unknown>;
+  const status = String(data.status ?? '');
+  if (status !== 'Accepted' && status !== 'Part accepted') return;
+  const grnPoRef = String(data.poRef ?? '').trim();
+  if (!grnPoRef) return;
+
+  try {
+    // One release per receipt: a GRN already with a payment row is done, no
+    // matter the row's own state (a rejected one is resubmitted, not
+    // re-raised). The receipt may be linked by its register ref (auto rows)
+    // or by its picker label — its item, what the live GRN picker stores —
+    // so the guard matches both words.
+    const grnWords = [record.ref];
+    const grnLabel = String(data.item ?? '').trim();
+    if (grnLabel) grnWords.push(grnLabel);
+    const existing = await DataRecord.findOne({
+      typeKey: 'vendor_payments',
+      'data.grnRef': { $in: grnWords },
+      deletedAt: null,
+    }).exec();
+    if (existing) return;
+
+    const { po } = await resolveGrnPoAliases(
+      grnPoRef,
+      record.projectId ? String(record.projectId) : undefined,
+    );
+    const vendor = po ? String(po.data.vendor ?? '') : '';
+
+    const payType = await RecordType.findOne({ key: 'vendor_payments', deletedAt: null }).exec();
+    if (!payType) {
+      logger.warn({ grn: record.ref }, 'vendor_payments register missing, no payment row opened');
+      return;
+    }
+
+    // The payment row carries the PO's register ref when the order resolves,
+    // so its own register reads PO-####; otherwise it keeps the GRN's word.
+    const payData: Record<string, unknown> = {
+      poRef: po?.ref ?? grnPoRef,
+      vendor,
+      amount: Number(data.amount ?? 0) || 0,
+      basis: 'GRN verified',
+      grnRef: record.ref,
+      status: 'Raised',
+    };
+    const seq = await nextSeq(payType.key);
+    const created = await DataRecord.create({
+      typeKey: payType.key,
+      seq,
+      ref: formatRef(payType.refPrefix, seq),
+      projectId: record.projectId,
+      clientId: record.clientId,
+      data: payData,
+      createdBy: actor,
+      updatedBy: actor,
+    });
+
+    // Open its release chain now. A failure leaves the row 'Raised' — the
+    // boot backfill (or the register's Send for approval) opens it later.
+    try {
+      const { startApprovalForRecord } = await import('./approval-trigger.js');
+      const approvalId = await startApprovalForRecord(created, payType.key, actor.id, actor.email);
+      if (approvalId) {
+        created.data = { ...(created.data as Record<string, unknown>), approvalId };
+        created.markModified('data');
+        await created.save();
+        // A GRN-verified release is already verified: clear the chain's own
+        // verification step so it lands with Commercial / Finance directly,
+        // not parked at step 1 waiting for a human to re-sign the receipt.
+        const { clearGrnVerificationStep } = await import('../workflow/workflow.service.js');
+        await clearGrnVerificationStep(approvalId, {
+          id: actor.id,
+          email: actor.email,
+          name: actor.name,
+        });
+      }
+    } catch (chainErr) {
+      logger.warn(
+        { grn: record.ref, pay: created.ref, err: String(chainErr) },
+        'vendor payment chain open failed — row left Raised for the backfill',
+      );
+    }
+
+    logger.info({ grn: record.ref, pay: created.ref, poRef: grnPoRef }, 'vendor payment release opened from GRN verification');
+  } catch (err) {
+    logger.warn({ grn: record.ref, poRef: grnPoRef, err: String(err) }, 'vendor payment row auto-open from GRN failed');
   }
 }
 
@@ -877,7 +1206,12 @@ async function rollNextPm(scheduleRow: IRecord): Promise<void> {
   logger.info({ assetRef, nextDue, queued: !open }, 'PM loop rolled to next occurrence');
 }
 
-async function assertRecordNotApproved(typeKey: string, record: IRecord, actorRole?: string): Promise<void> {
+async function assertRecordNotApproved(
+  typeKey: string,
+  record: IRecord,
+  actorRole?: string,
+  incoming?: Record<string, unknown>,
+): Promise<void> {
   const inst = await ApprovalInstance.findOne({
     entity: typeKey,
     entityId: record.ref,
@@ -892,6 +1226,16 @@ async function assertRecordNotApproved(typeKey: string, record: IRecord, actorRo
   // PM alone may still edit or delete the report; every other role,
   // including the project engineer who signed it off, is locked out.
   if (typeKey === 'dsr_entries' && actorRole === 'projectmanager') return;
+  // Vendor acknowledgement: a cleared PO row is frozen against commercial
+  // edits, but the commercial desk still tracks the vendor's side of the
+  // order — did it arrive, get reviewed, accepted or rejected. The only
+  // permitted write on a frozen PO touches exactly the three ack fields;
+  // anything more rewrites the approved order and stays forbidden.
+  if (typeKey === 'purchase_orders' && incoming) {
+    const ACK_KEYS = new Set(['vendorAck', 'vendorAckOn', 'vendorAckNote']);
+    const changed = Object.keys(incoming).filter((k) => ACK_KEYS.has(k));
+    if (changed.length > 0 && changed.length === Object.keys(incoming).length) return;
+  }
   throw errors.forbidden(
     `This record has been approved and is frozen. Editing or deleting it would rewrite an approved fact — a correction is a new record, not a change to this one.`,
   );
@@ -1066,7 +1410,23 @@ export async function createRecord(
 
   // Material section: a GRN raised against a PO books its received quantity
   // onto the PO and closes the PO for that material once fully received.
-  if (type.key === 'goods_receipts') await syncPoFromGrn(created);
+  if (type.key === 'goods_receipts') {
+    await syncPoFromGrn(created);
+    // The live registers behind the acknowledgement tab get the same goods:
+    // the order's received % and the delivery tracker's arrival and GRN link.
+    await syncPoRegistersFromGrn(created);
+    // A verified receipt is what a payment is released against: open the
+    // vendor payment release row and its chain.
+    await openVendorPaymentFromGrn(created, actor);
+  }
+
+  // Secondary trigger: a PO created already carrying the vendor's 'Accepted'
+  // word opens its delivery row the same way an approval does. The approval
+  // path is the primary trigger; this covers the rare case of a row born
+  // accepted. Gated so a plain create does not open expediting.
+  if (type.key === 'purchase_orders' && String(created.data.vendorAck ?? '') === 'Accepted') {
+    await openExpeditingForPo(created, actor);
+  }
 
   // W5: an equipment row raised with a PM frequency books its first
   // preventive work order straight onto the maintenance schedule.
@@ -1489,7 +1849,14 @@ export async function updateRecord(
 
   // An approved chain freezes the row for every user, on every route. The
   // DSR is the exception: the project manager may still correct a report.
-  await assertRecordNotApproved(type.key, record, actor.role);
+  // The PO is the other: a cleared order still carries the vendor's
+  // acknowledgement, and that write touches only the three ack fields.
+  await assertRecordNotApproved(
+    type.key,
+    record,
+    actor.role,
+    'data' in input && input.data !== undefined ? (input.data as Record<string, unknown>) : undefined,
+  );
 
   record.updatedBy = actor;
   await record.save();
@@ -1503,7 +1870,13 @@ export async function updateRecord(
 
   // A GRN edited after save re-runs the (idempotent) roll-up, so the PO's
   // received quantity and closed state stay truthful to the current GRN rows.
-  if (type.key === 'goods_receipts') await syncPoFromGrn(record);
+  if (type.key === 'goods_receipts') {
+    await syncPoFromGrn(record);
+    await syncPoRegistersFromGrn(record);
+    // An edit that verifies the receipt (Accepted / Part accepted) opens the
+    // payment release; the idempotent guard makes no-op re-saves harmless.
+    await openVendorPaymentFromGrn(record, actor);
+  }
 
   // W5: the PM loop runs on both edges of the circle. Editing the asset's
   // frequency (re)schedules its first open order; completing a preventive
@@ -1520,6 +1893,15 @@ export async function updateRecord(
   // organization name (or a first save before the create-time hook existed)
   // still lands the org + bank files, and repairs their link values.
   if (type.key === 'client_onboarding') await autoCreateLinkedOrgKyc(record, actor);
+
+  // Secondary trigger: the vendor's 'Accepted' word opens the delivery's
+  // expediting row and stamps the link back on the PO. Approval is the primary
+  // trigger; this covers a vendor confirmation that lands before (or on) an
+  // already-approved order. Gated on the word, idempotent, best-effort
+  // (logs, never fails the ack save).
+  if (type.key === 'purchase_orders' && String(record.data.vendorAck ?? '') === 'Accepted') {
+    await openExpeditingForPo(record, actor);
+  }
 
   return record;
 }

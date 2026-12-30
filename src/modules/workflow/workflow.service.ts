@@ -11,7 +11,7 @@ import { Client } from '../admin/client.model.js';
 import { Project } from '../project/project.model.js';
 import { DataRecord, Counter, type IRecord, type IActor } from '../records/record.model.js';
 import { RecordType, type IRecordType } from '../records/record-type.model.js';
-import { syncPoFromGrn } from '../records/record.service.js';
+import { openExpeditingForPo, syncPoFromGrn, syncPoRegistersFromGrn } from '../records/record.service.js';
 import type { Priority } from './approval-instance.model.js';
 import { activateProject } from '../project/project-activation.service.js';
 import { CLIENT_ROLES, ensureClientLogRow, recordClientDecision } from './client-approval.service.js';
@@ -21,6 +21,7 @@ import {
   markMilestoneClaimed,
   certifyMilestonePayment,
   raisePurchaseRequirementForMilestone,
+  createBoqLineFromRequirement,
 } from './document-flow.service.js';
 import { createProjectFromOnboarding, parseServiceSelection } from '../records/onboarding.service.js';
 import { applyServiceLines } from '../project/project.service.js';
@@ -270,6 +271,33 @@ async function skipCreatorOwnedStep(
     instance.status = 'approved';
     instance.completedAt = new Date();
     await syncRecordStatus(instance, 'approved');
+    // The next process after a PO is approved is its delivery: open the order's
+    // expediting row so the delivery process is live the moment the chain
+    // clears, not only when the vendor later confirms.
+    await openExpeditingOnPoApproval(
+      instance,
+      { id: resubmitterId, email: resubmitterEmail, name: user.name ?? '' },
+    );
+    // The same graduation rule the manual final approval applies: a DSR
+    // requirement whose chain clears becomes a BOQ line, whichever path
+    // cleared it.
+    if (
+      instance.workflowKey === 'dsr_approval' &&
+      instance.entity === 'purchase_requirements'
+    ) {
+      try {
+        await createBoqLineFromRequirement({
+          prRef: instance.entityId,
+          projectId: (instance.projectId ?? null) as unknown as Types.ObjectId | null,
+          actor: { id: resubmitterId, email: resubmitterEmail, name: user.name ?? '' },
+        });
+      } catch (err) {
+        logger.warn(
+          { instance: String(instance._id), err: String(err) },
+          'DSR requirement -> BOQ graduation failed',
+        );
+      }
+    }
   }
   await instance.save();
 }
@@ -277,6 +305,74 @@ async function skipCreatorOwnedStep(
 /** True when the given instance has reached its final step. */
 function isLastRef(instance: IApprovalInstance, steps: IWorkflowStep[]): boolean {
   return instance.currentStep === steps[steps.length - 1]?.order;
+}
+
+/**
+ * The auto-opened vendor payment release for a verified GRN skips its own
+ * first step: the receipt's Accepted status IS the "GRN / work
+ * verification" — the step it exists to record. Without the clear, the
+ * chain parks at step 1 (Procurement) waiting for a human to sign off on
+ * what the receipt already signed off, and Finance never sees it. The
+ * decision is recorded as a system approval so the trail reads honestly.
+ *
+ * Applies only to a pending vendor_payment_release chain parked on a
+ * procurement-owned step; every other chain is untouched. Best-effort:
+ * a failure logs and leaves the chain parked, where the manual approval
+ * path still works.
+ */
+export async function clearGrnVerificationStep(
+  instanceId: string,
+  actor: { id: string; email: string; name?: string },
+): Promise<boolean> {
+  try {
+    const instance = await ApprovalInstance.findOne({ _id: instanceId, deletedAt: null }).exec();
+    if (!instance || instance.status !== 'pending') return false;
+    if (instance.workflowKey !== 'vendor_payment_release') return false;
+
+    const workflow = await Workflow.findOne({
+      key: instance.workflowKey,
+      isActive: true,
+      deletedAt: null,
+    }).exec();
+    if (!workflow) return false;
+    const steps = await resolveSteps(
+      workflow.steps,
+      instance.amount,
+      instance.projectId,
+    );
+    const parked = steps.find((s) => s.order === instance.currentStep);
+    if (!parked || parked.role !== 'procurement') return false;
+
+    instance.actions.push({
+      stepOrder: parked.order,
+      role: parked.role,
+      actorId: Types.ObjectId.isValid(actor.id) ? new Types.ObjectId(actor.id) : null,
+      actorEmail: actor.email,
+      actorName: actor.name ?? 'System',
+      action: 'approved',
+      remark: 'Auto-cleared — the receipt is itself the GRN / work verification.',
+      at: new Date(),
+    });
+
+    const next = steps.find((s) => s.order > parked.order);
+    if (next) {
+      instance.currentStep = next.order;
+    } else {
+      // The verification was the last applicable step: the chain clears.
+      instance.status = 'approved';
+      instance.completedAt = new Date();
+      await syncRecordStatus(instance, 'approved');
+    }
+    await instance.save();
+    logger.info(
+      { instance: instanceId, now: instance.currentStep, status: instance.status },
+      'vendor payment GRN-verification step auto-cleared',
+    );
+    return true;
+  } catch (err) {
+    logger.warn({ instance: instanceId, err: String(err) }, 'GRN-verification step auto-clear failed');
+    return false;
+  }
 }
 
 export type ActInput = {
@@ -362,6 +458,29 @@ export async function act(input: ActInput): Promise<{
         instance.awaitingUser = null;
         instance.completedAt = new Date();
         await syncRecordStatus(instance, 'approved');
+        // A PO that auto-cleared here is in its delivery process too: open the
+        // expediting row, same as a manual final approval.
+        await openExpeditingOnPoApproval(
+          instance,
+          { id: String(input.actorId), email: input.actorEmail, name: input.actorName ?? '' },
+        );
+        // A DSR requirement whose chain auto-cleared here graduates exactly
+        // like a manual final approval — the graduatedToBoq marker keeps it
+        // a one-shot if both paths ever fire.
+        if (workflow.key === 'dsr_approval' && instance.entity === 'purchase_requirements') {
+          try {
+            await createBoqLineFromRequirement({
+              prRef: instance.entityId,
+              projectId: (instance.projectId ?? null) as unknown as Types.ObjectId | null,
+              actor: { id: String(input.actorId), email: input.actorEmail, name: input.actorName ?? '' },
+            });
+          } catch (err) {
+            logger.warn(
+              { instance: String(instance._id), err: String(err) },
+              'DSR requirement -> BOQ graduation failed',
+            );
+          }
+        }
         await instance.save();
         return {
           id: String(instance._id),
@@ -548,6 +667,45 @@ export async function act(input: ActInput): Promise<{
       // status. The record's data.status is the field the BOQ screen reads to
       // decide what to show, so this is what makes the row change colour.
       await syncRecordStatus(instance, 'approved');
+
+      // The next process after a raised PO is approved is its delivery: the
+      // chain clearing opens the order's expediting row, so the delivery
+      // process is live at approval — not only when the vendor confirms.
+      await openExpeditingOnPoApproval(
+        instance,
+        { id: String(input.actorId), email: input.actorEmail, name: input.actorName ?? '' },
+      );
+
+      // A DSR-raised requirement riding the DSR sign-off chain: when that
+      // chain clears, the requirement graduates into the project's BOQ
+      // register — one line per item, each back-linking its DSR day. The
+      // hook is a no-op for non-DSR requirements and for a re-run chain
+      // (its graduatedToBoq marker is already set), so it is safe to call
+      // on every dsr_approval completion. Best-effort like the other
+      // document hooks:
+      // a failure logs, the approval itself already landed.
+      if (
+        workflow.key === 'dsr_approval' &&
+        instance.entity === 'purchase_requirements' &&
+        mapped === 'approved'
+      ) {
+        try {
+          await createBoqLineFromRequirement({
+            prRef: instance.entityId,
+            projectId: (instance.projectId ?? null) as unknown as Types.ObjectId | null,
+            actor: {
+              id: String(input.actorId),
+              email: input.actorEmail,
+              name: input.actorName ?? '',
+            },
+          });
+        } catch (err) {
+          logger.warn(
+            { instance: String(instance._id), err: String(err) },
+            'DSR requirement -> BOQ graduation failed',
+          );
+        }
+      }
     } else {
       // Hand off to the next step in the LIVE chain, not order + 1. An
       // admin may have deleted a middle step, so the successor is the next
@@ -2342,8 +2500,38 @@ export async function syncDsrProgress(instance: { entity: string; entityId: stri
   }
 }
 
-async function syncRecordStatus(
+/**
+ * The next process after a raised PO is approved: the order's delivery moves
+ * into the expediting log. The expediting row opens here — when the chain
+ * clears — not only on the vendor's 'Accepted' word, so an approved order
+ * is in the delivery process even before the vendor formally confirms. The
+ * expeditingRef stamp makes it a one-shot: the secondary vendor-acceptance
+ * trigger is a no-op once the row exists. Best-effort like the other record
+ * hooks: a failure logs, the approval outcome is already recorded.
+ */
+async function openExpeditingOnPoApproval(
   instance: { entity: string; entityId: string },
+  actor: { id: string; email: string; name: string },
+): Promise<void> {
+  if (instance.entity !== 'purchase_orders') return;
+  try {
+    const po = await DataRecord.findOne({
+      typeKey: instance.entity,
+      ref: instance.entityId,
+      deletedAt: null,
+    }).exec();
+    if (!po) return;
+    await openExpeditingForPo(po, actor);
+  } catch (err) {
+    logger.warn(
+      { ref: instance.entityId, err: String(err) },
+      'expediting row auto-open on PO approval failed',
+    );
+  }
+}
+
+async function syncRecordStatus(
+  instance: { entity: string; entityId: string; workflowKey?: string },
   outcome: 'approved' | 'rejected' | 'returned',
 ): Promise<void> {
   const CHAIN_TYPES = new Set([
@@ -2440,12 +2628,16 @@ async function syncRecordStatus(
 
   // PR rows track their pipeline in data.stage, not data.status — the
   // register has no status field, so the generic sync below would write a
-  // key the screen never reads. Cleared chain = Mgmt approval stage (the top
-  // of the approval ladder); rejection or a return sends the requirement
-  // back to Site requirement for rework and re-raise.
+  // key the screen never reads. A standard-ladder PR that clears its chain
+  // reads Mgmt approval (the top of the ladder); a DSR-raised requirement
+  // rode the DSR sign-off chain, and its ladder ends in the terminal
+  // Approved word — it has graduated into the BOQ register, not moved on
+  // to RFQs. Rejection or a return sends the requirement back to Site
+  // requirement for rework and re-raise either way.
   if (instance.entity === 'purchase_requirements') {
+    const dsrRouted = instance.workflowKey === 'dsr_approval';
     const prMap: Record<string, string> = {
-      approved: 'Mgmt approval',
+      approved: dsrRouted ? 'Approved' : 'Mgmt approval',
       rejected: 'Site requirement',
       returned: 'Site requirement',
     };

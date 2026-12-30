@@ -2,7 +2,7 @@ import { logger } from '../../core/logger/index.js';
 import { ApprovalInstance } from '../workflow/approval-instance.model.js';
 import { start } from '../workflow/workflow.service.js';
 import { DataRecord } from './record.model.js';
-import { TRIGGER_SPECS, TRIGGER_TYPE_KEYS, recordPriority } from './approval-trigger.js';
+import { TRIGGER_SPECS, TRIGGER_TYPE_KEYS, recordPriority, effectiveWorkflowKey } from './approval-trigger.js';
 import { User } from '../admin/user.model.js';
 import { Workflow } from '../workflow/workflow.model.js';
 
@@ -50,6 +50,10 @@ export async function backfillMissingApprovals(): Promise<void> {
     const spec = TRIGGER_SPECS[record.typeKey];
     if (!spec) continue;
 
+    // A DSR requirement (a PR carrying a dsrRef) rides the DSR chain, the
+    // live path and the backfill must agree or the re-opened chain is the
+    // wrong one.
+    const workflowKey = effectiveWorkflowKey(spec, record);
     const raw = record.data?.[spec.amountField];
     const amount = (typeof raw === 'number' ? raw : Number(raw ?? 0)) * spec.toRupees;
     const safeAmount = Number.isFinite(amount) && amount >= 0 ? amount : 0;
@@ -62,7 +66,7 @@ export async function backfillMissingApprovals(): Promise<void> {
 
     try {
       const result = await start({
-        workflowKey: spec.workflowKey,
+        workflowKey,
         entity: record.typeKey,
         entityId: record.ref,
         projectId: record.projectId ? String(record.projectId) : null,
@@ -81,7 +85,13 @@ export async function backfillMissingApprovals(): Promise<void> {
         const full = await DataRecord.findById(record._id).exec();
         if (full && !full.data.approvalId) {
           full.data.approvalId = result.id;
-          if (record.typeKey === 'purchase_requirements' && !full.data.stage) {
+          // Standard PR chain only: a DSR requirement keeps its Site
+          // requirement stage, it graduates to the BOQ register on approval.
+          if (
+            record.typeKey === 'purchase_requirements' &&
+            workflowKey === 'purchase_requirement' &&
+            !full.data.stage
+          ) {
             full.data.stage = 'Commercial approval';
           }
           if (record.typeKey === 'client_onboarding' && !full.data.status) {
@@ -92,7 +102,7 @@ export async function backfillMissingApprovals(): Promise<void> {
         }
 
         logger.info(
-          { ref: record.ref, workflowKey: spec.workflowKey, status: result.status },
+          { ref: record.ref, workflowKey, status: result.status },
           'backfill: approval chain opened',
         );
       }
@@ -100,7 +110,7 @@ export async function backfillMissingApprovals(): Promise<void> {
       // The partial unique index can reject a near-simultaneous open; or the
       // workflow may be missing. Log and keep going — one bad row must not
       // abort the whole pass.
-      logger.warn({ ref: record.ref, workflowKey: spec.workflowKey, err: String(err) }, 'backfill: failed to open approval chain');
+      logger.warn({ ref: record.ref, workflowKey, err: String(err) }, 'backfill: failed to open approval chain');
     }
   }
 

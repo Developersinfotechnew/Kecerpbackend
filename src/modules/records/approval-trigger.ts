@@ -23,6 +23,12 @@ interface TriggerSpec {
   amountField: string;
   /** Rupees per one unit of the stored field value. */
   toRupees: number;
+  /**
+   * Optional per-record override: some registers run more than one chain, and
+   * which one depends on a field the row carries. Returns a different
+   * workflowKey for this record, or undefined to keep the spec's default.
+   */
+  route?: (record: Pick<IRecord, 'data'>) => string | undefined;
 }
 
 const TRIGGERS: Record<string, TriggerSpec> = {
@@ -30,6 +36,12 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     workflowKey: 'purchase_requirement',
     amountField: 'value',
     toRupees: 100_000,
+    // A requirement raised off a DSR report (it carries a dsrRef) walks the
+    // DSR sign-off ladder — site engineer, project engineer, PM — rather than
+    // the full procurement / management chain, and graduates into the BOQ
+    // register when that chain clears (createBoqLineFromRequirement). An
+    // ordinary procurement requirement keeps the standard PR chain.
+    route: (rec) => (String(rec.data?.dsrRef ?? '').trim() !== '' ? 'dsr_approval' : undefined),
   },
   purchase_orders: {
     workflowKey: 'po_approval',
@@ -261,6 +273,16 @@ export const TRIGGER_TYPE_KEYS = Object.keys(TRIGGERS);
 export const TRIGGER_SPECS = TRIGGERS;
 
 /**
+ * The workflow key a record actually starts: the spec's default, or the
+ * spec's per-record route when the row's own fields say otherwise (a DSR
+ * requirement rides the DSR chain, not the procurement one). Exported so the
+ * boot backfill and the manual "send for approval" path route identically.
+ */
+export function effectiveWorkflowKey(spec: TriggerSpec, record: Pick<IRecord, 'data'>): string {
+  return spec.route?.(record) ?? spec.workflowKey;
+}
+
+/**
  * Starts the approval chain for a newly created record, if the type maps to
  * one. Returns the instance id ('' when the chain auto-approved or no chain
  * applies) so the caller can persist it on the record.
@@ -277,13 +299,14 @@ export async function startApprovalForRecord(
   const spec = TRIGGERS[typeKey];
   if (!spec) return '';
 
+  const workflowKey = effectiveWorkflowKey(spec, record);
   const raw = record.data?.[spec.amountField];
   const amount = (typeof raw === 'number' ? raw : Number(raw ?? 0)) * spec.toRupees;
   const safeAmount = Number.isFinite(amount) && amount >= 0 ? amount : 0;
 
   try {
     const result = await start({
-      workflowKey: spec.workflowKey,
+      workflowKey,
       entity: typeKey,
       entityId: record.ref,
       projectId: record.projectId ? String(record.projectId) : null,
@@ -353,8 +376,11 @@ export async function startApprovalForRecord(
     // A purchase requirement in its approval chain moves its stage to
     // Commercial approval the moment it opens: the in-flight stage, one run
     // below the Mgmt approval stage that approval sets. Site requirement is
-    // the pre-chain stage.
-    if (result.id && typeKey === 'purchase_requirements') {
+    // the pre-chain stage. A DSR-raised requirement rides the dsr_approval
+    // chain, whose steps are site / project engineer / PM — it stays on the
+    // Site requirement stage while parked and graduates to the BOQ register
+    // on final approval instead of walking the management ladder.
+    if (result.id && typeKey === 'purchase_requirements' && workflowKey === 'purchase_requirement') {
       record.data = { ...(record.data as Record<string, unknown>), stage: 'Commercial approval' };
       await record.save();
     }
@@ -423,7 +449,7 @@ export async function startApprovalForRecord(
     }
 
     logger.info(
-      { ref: record.ref, workflowKey: spec.workflowKey, status: result.status, totalSteps: result.totalSteps },
+      { ref: record.ref, workflowKey, status: result.status, totalSteps: result.totalSteps },
       'record approval chain started',
     );
     return result.id;
@@ -448,12 +474,13 @@ export async function startChainForRecord(
   const spec = TRIGGERS[typeKey];
   if (!spec) return { id: '', status: 'none', totalSteps: 0 };
 
+  const workflowKey = effectiveWorkflowKey(spec, record);
   const raw = record.data?.[spec.amountField];
   const amount = (typeof raw === 'number' ? raw : Number(raw ?? 0)) * spec.toRupees;
   const safeAmount = Number.isFinite(amount) && amount >= 0 ? amount : 0;
 
   const result = await start({
-    workflowKey: spec.workflowKey,
+    workflowKey,
     entity: typeKey,
     entityId: record.ref,
     projectId: record.projectId ? String(record.projectId) : null,
@@ -510,7 +537,10 @@ export async function startChainForRecord(
       { typeKey, ref: record.ref, deletedAt: null },
       { $set: { 'data.status': 'In progress' } },
     ).exec();
-  } else if (result.id && typeKey === 'purchase_requirements') {
+  } else if (result.id && typeKey === 'purchase_requirements' && workflowKey === 'purchase_requirement') {
+    // The standard PR chain only: a DSR-raised requirement rides dsr_approval
+    // and keeps its Site requirement stage (it graduates to the BOQ register
+    // on final approval, not the management ladder).
     await DataRecord.updateOne(
       { typeKey, ref: record.ref, deletedAt: null },
       { $set: { 'data.stage': 'Commercial approval' } },

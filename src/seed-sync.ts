@@ -9,8 +9,10 @@ import { Workflow } from './modules/workflow/workflow.model.js';
 import { Project } from './modules/project/project.model.js';
 import { User } from './modules/admin/user.model.js';
 import { WORKFLOW_SEED } from './modules/workflow/workflow.seed.js';
+import { ApprovalInstance } from './modules/workflow/approval-instance.model.js';
+import { clearGrnVerificationStep } from './modules/workflow/workflow.service.js';
 import { backfillMissingApprovals, backfillStuckStepOne } from './modules/records/approval-backfill.js';
-import { backfillKycLinks } from './modules/records/record.service.js';
+import { backfillKycLinks, openVendorPaymentFromGrn, resolveGrnPoAliases } from './modules/records/record.service.js';
 
 /**
  * Catalogue sync, run on every boot.
@@ -256,6 +258,346 @@ async function migrateDsrDciInFlightWords(): Promise<void> {
   }
 }
 
+/**
+ * One-shot repair for DSR requirements whose sign-off chain cleared before
+ * the graduation fix landed: the requirement's stage was stamped Mgmt
+ * approval (the standard-ladder word) and its graduated BOQ lines carry no
+ * document number, so they sank to the unnumbered tail of the BOQ desk and
+ * went unnoticed. Each row already carrying its graduatedToBoq marker had a
+ * real graduate line, so the stage flip and the boqNo stamp are safe.
+ * Idempotent: a re-run matches nothing — the stage no longer reads Mgmt
+ * approval and the lines already carry their document number.
+ */
+async function migrateDsrPrGraduation(): Promise<void> {
+  // Two independent passes so a partial first run still completes on the next
+  // boot. Pass 1 flips the stage; pass 2 numbers the lines and is keyed on
+  // the graduatedToBoq marker, not the stage, so it works even after pass 1
+  // already moved the stage to Approved.
+
+  // Pass 1: the cleared DSR requirement still reads the in-flight Mgmt
+  // approval word — move it to the terminal Approved.
+  const stageFix = await DataRecord.find({
+    typeKey: 'purchase_requirements',
+    'data.stage': 'Mgmt approval',
+    'data.dsrRef': { $nin: [null, ''] },
+    'data.graduatedToBoq.0': { $exists: true },
+    deletedAt: null,
+  }).select('ref data').exec();
+  if (stageFix.length > 0) {
+    await DataRecord.updateMany(
+      { _id: { $in: stageFix.map((r) => r._id) } },
+      { $set: { 'data.stage': 'Approved' } },
+    ).exec();
+  }
+
+  // Pass 2: every DSR requirement that has graduated — regardless of its
+  // current stage — numbers its graduate BQ lines with the PR ref. Only
+  // lines still missing a number are touched, so a re-run no-ops.
+  const grads = await DataRecord.find({
+    typeKey: 'purchase_requirements',
+    'data.dsrRef': { $nin: [null, ''] },
+    'data.graduatedToBoq.0': { $exists: true },
+    deletedAt: null,
+  }).select('ref data').exec();
+
+  let numbered = 0;
+  for (const pr of grads) {
+    const marks = Array.isArray(pr.data.graduatedToBoq) ? pr.data.graduatedToBoq : [];
+    const refs = marks.map((m) => String(m)).filter(Boolean);
+    if (refs.length === 0) continue;
+    const res = await DataRecord.updateMany(
+      { typeKey: 'boq_register', ref: { $in: refs }, 'data.boqNo': { $in: [null, ''] } },
+      { $set: { 'data.boqNo': pr.ref } },
+    ).exec();
+    numbered += res.modifiedCount;
+  }
+
+  if (stageFix.length > 0 || numbered > 0) {
+    logger.info(
+      { stageFixed: stageFix.map((r) => r.ref), numbered },
+      'DSR requirement graduation repaired — terminal stage, graduate lines numbered',
+    );
+  }
+}
+
+/**
+ * Backfill the expediting link for POs that had already moved into the
+ * delivery process before the auto-open hook existed. The live path
+ * (openExpeditingForPo, opened on PO approval in workflow.service.ts and on
+ * the vendor's 'Accepted' word in record.service.ts) covers new ones; this
+ * repair covers the earlier ones. A PO is "in the delivery process" when it
+ * has cleared the approval chain — its status has left Pending approval for a
+ * post-approval word — or the vendor has accepted it. Idempotent: a PO
+ * stamped with its expeditingRef is skipped, and an expediting row already
+ * open against the PO is reused, not duplicated.
+ */
+async function migratePoExpeditingLinks(): Promise<void> {
+  const actor = { id: '', email: 'seed@kec.local', name: 'System seed' };
+
+  // Post-approval delivery words: a PO that cleared 'Pending approval'.
+  const DELIVERY_WORDS = [
+    'Approved', 'Issued', 'In production', 'Part received',
+    'On track', 'Delayed', 'Delivered', 'Closed',
+  ];
+  const pos = await DataRecord.find({
+    typeKey: 'purchase_orders',
+    $or: [
+      { 'data.vendorAck': 'Accepted' },
+      { 'data.status': { $in: DELIVERY_WORDS } },
+    ],
+    $and: [
+      {
+        $or: [
+          { 'data.expeditingRef': null },
+          { 'data.expeditingRef': '' },
+          { 'data.expeditingRef': { $exists: false } },
+        ],
+      },
+    ],
+    deletedAt: null,
+  })
+    .select('ref data projectId clientId')
+    .exec();
+  if (pos.length === 0) return;
+
+  let linked = 0;
+  for (const po of pos) {
+    const d = po.data as Record<string, unknown>;
+    const poRef = String(po.ref ?? '').trim();
+    if (!poRef) continue;
+    const item = String(d.item ?? '').trim() || poRef;
+    const serviceLine = String(d.serviceLine ?? '').trim() || 'EPC';
+    const expData: Record<string, unknown> = {
+      poRef,
+      serviceLine,
+      item,
+      vendor: String(d.vendor ?? ''),
+      status: 'On track',
+    };
+    const promised = d.promised;
+    if (promised !== undefined && promised !== null && String(promised).trim() !== '') expData.promisedDate = promised;
+    const delivery = d.deliveryDate;
+    if (delivery !== undefined && delivery !== null && String(delivery).trim() !== '') expData.expectedDate = delivery;
+
+    const existing = await DataRecord.findOne({
+      typeKey: 'expediting_logs',
+      'data.poRef': poRef,
+      deletedAt: null,
+    }).exec();
+
+    let expRef: string;
+    if (existing) {
+      const ed = existing.data as Record<string, unknown>;
+      const patch: Record<string, unknown> = {};
+      if (String(ed.vendor ?? '').trim() === '') patch.vendor = expData.vendor;
+      if (String(ed.item ?? '').trim() === '') patch.item = item;
+      if (Object.keys(patch).length > 0) {
+        await DataRecord.updateOne({ _id: existing._id }, { $set: patch }).exec();
+      }
+      expRef = String(existing.ref ?? '');
+    } else {
+      const doc = await Counter.findByIdAndUpdate(
+        'expediting_logs',
+        { $inc: { seq: 1 } },
+        { new: true, upsert: true },
+      ).exec();
+      const seq = doc ? doc.seq : 1;
+      const created = await DataRecord.create({
+        typeKey: 'expediting_logs',
+        seq,
+        ref: `EXP-${String(seq).padStart(4, '0')}`,
+        projectId: po.projectId ?? null,
+        clientId: po.clientId ?? null,
+        data: expData,
+        createdBy: actor,
+        updatedBy: actor,
+      });
+      expRef = String(created.ref ?? '');
+    }
+
+    await DataRecord.updateOne({ _id: po._id }, { $set: { 'data.expeditingRef': expRef } }).exec();
+    linked += 1;
+  }
+
+  if (linked > 0) {
+    logger.info(
+      { linked, pos: pos.map((p) => p.ref) },
+      'PO expediting links backfilled — accepted POs now point at their delivery row',
+    );
+  }
+}
+
+/**
+ * Backfill the delivery roll-up for GRNs accepted before the hook existed.
+ * The live path (syncPoRegistersFromGrn in record.service.ts) books a GRN's
+ * quantity onto the PO's received % and moves the delivery tracker forward;
+ * this repair recomputes the same totals per PO from every accepted GRN, so
+ * a re-run settles to the same state and no-ops.
+ */
+async function migrateGrnDeliveryRollups(): Promise<void> {
+  const grns = await DataRecord.find({
+    typeKey: 'goods_receipts',
+    'data.poRef': { $nin: [null, ''] },
+    'data.status': { $in: ['Accepted', 'Part accepted'] },
+    deletedAt: null,
+  })
+    .select('ref data')
+    .exec();
+  if (grns.length === 0) return;
+
+  // One group per PO word the GRNs point at.
+  const byPoRef = new Map<string, typeof grns>();
+  for (const grn of grns) {
+    const poRef = String((grn.data as Record<string, unknown>).poRef ?? '').trim();
+    if (!poRef) continue;
+    const group = byPoRef.get(poRef) ?? [];
+    group.push(grn);
+    byPoRef.set(poRef, group);
+  }
+
+  // Words that resolve to the same order — picker label, register ref,
+  // series number — are merged so every receipt of one order totals into a
+  // single roll-up, the way the live path matches all of its words.
+  const resolved = new Map<string, string[]>();
+  for (const poRef of byPoRef.keys()) resolved.set(poRef, (await resolveGrnPoAliases(poRef)).aliases);
+  const wordSets: string[][] = [];
+  for (const w of byPoRef.keys()) {
+    const aliases = resolved.get(w) ?? [w];
+    const idx = wordSets.findIndex((s) => aliases.some((a) => s.includes(a)));
+    if (idx >= 0) {
+      wordSets[idx] = [...new Set([...(wordSets[idx] ?? []), w])];
+    } else {
+      wordSets.push([w]);
+    }
+  }
+
+  let rolled = 0;
+  for (const words of wordSets) {
+    const [first] = words;
+    if (!first) continue;
+    const group = words.flatMap((w) => byPoRef.get(w) ?? []);
+    const total = group.reduce((sum, g) => sum + Number((g.data as Record<string, unknown>).quantity ?? 0), 0);
+
+    // The order behind the words: its register ref, its series number, or —
+    // for a GRN saved under the PO's picker label — the item text itself.
+    // The returned aliases cover every word a receipt or expediting row may
+    // point at.
+    const { po, aliases } = await resolveGrnPoAliases(first);
+
+    // The last GRN in on the arrival decides the arrival date and receipt
+    // link: most recent receivedOn, ref as the deterministic tiebreak.
+    const latest = [...group].sort((a, b) => {
+      const da = new Date(String((a.data as Record<string, unknown>).receivedOn ?? '')).getTime() || 0;
+      const db = new Date(String((b.data as Record<string, unknown>).receivedOn ?? '')).getTime() || 0;
+      return da === db ? String(a.ref).localeCompare(String(b.ref)) : da - db;
+    })[group.length - 1];
+    if (!latest) continue;
+    const arrival = (latest.data as Record<string, unknown>).receivedOn;
+
+    if (po) {
+      const poQty = Number((po.data as Record<string, unknown>).qty ?? 0);
+      const patch: Record<string, unknown> = {
+        'data.receivedPct': poQty > 0 ? Math.min(100, Math.round((total / poQty) * 100)) : 0,
+      };
+      const status = String((po.data as Record<string, unknown>).status ?? '');
+      const IN_PROGRESS = new Set(['In production', 'Part received', 'On track', 'Delayed']);
+      if (IN_PROGRESS.has(status) || status === '') {
+        patch['data.status'] = poQty > 0 && total >= poQty ? 'Delivered' : 'Part received';
+      }
+      await DataRecord.updateOne({ _id: po._id }, { $set: patch }).exec();
+    }
+
+    const fullyReceived =
+      po !== null && Number((po.data as Record<string, unknown>).qty ?? 0) > 0 && total >= Number((po.data as Record<string, unknown>).qty ?? 0);
+    const expPatch: Record<string, unknown> = { 'data.grnRef': latest.ref };
+    if (arrival !== undefined && arrival !== null && String(arrival).trim() !== '') expPatch['data.actualArrival'] = arrival;
+    if (fullyReceived) expPatch['data.status'] = 'Delivered';
+    await DataRecord.updateMany(
+      {
+        typeKey: 'expediting_logs',
+        'data.poRef': { $in: aliases },
+        'data.status': { $in: ['On track', 'Dispatched', 'Delayed'] },
+        deletedAt: null,
+      },
+      { $set: expPatch },
+    ).exec();
+    rolled += 1;
+  }
+
+  if (rolled > 0) {
+    logger.info({ rolled, poRefs: [...byPoRef.keys()] }, 'GRN delivery roll-up backfilled for accepted receipts');
+  }
+}
+
+/**
+ * Backfill the vendor payment release for GRNs that verified goods before the
+ * auto-open hook existed. The live path (openVendorPaymentFromGrn in
+ * record.service.ts) opens the release row + its chain on a GRN save that
+ * lands 'Accepted' / 'Part accepted'; this repair covers the earlier GRNs.
+ * Idempotent: the hook opens one row per GRN (guarded on data.grnRef), so a
+ * GRN that already has a release is skipped, and a re-run no-ops. Each row is
+ * attributed to the GRN's own creator so the approval backfill that follows
+ * can open its chain.
+ */
+async function migrateGrnPaymentReleases(): Promise<void> {
+  const grns = await DataRecord.find({
+    typeKey: 'goods_receipts',
+    'data.poRef': { $nin: [null, ''] },
+    'data.status': { $in: ['Accepted', 'Part accepted'] },
+    deletedAt: null,
+  })
+    .select('ref data createdBy')
+    .exec();
+  if (grns.length === 0) return;
+
+  let opened = 0;
+  for (const grn of grns) {
+    const creator = grn.createdBy;
+    if (!creator?.id) continue; // no one to attribute the chain to; leave it
+    const actor = {
+      id: String(creator.id),
+      email: String(creator.email ?? ''),
+      name: String(creator.name ?? ''),
+    };
+    await openVendorPaymentFromGrn(grn, actor);
+    opened += 1;
+  }
+
+  if (opened > 0) {
+    logger.info({ grns: opened }, 'vendor payment releases backfilled for verified GRNs');
+  }
+}
+
+/**
+ * The GRN-verified payment releases opened before the verification-step
+ * auto-clear existed park their chain at step 1 (Procurement) waiting for
+ * a human to re-sign what the receipt already signed. This repair clears
+ * that one step on every pending vendor_payment_release chain and re-parks
+ * at Commercial / Finance. Idempotent: the helper no-ops on a chain that
+ * is not pending on the procurement step, so a re-boot settles.
+ */
+async function migrateGrnPaymentVerificationSteps(): Promise<void> {
+  const pending = await ApprovalInstance.find({
+    workflowKey: 'vendor_payment_release',
+    status: 'pending',
+    deletedAt: null,
+  })
+    .select('requestedBy requestedByEmail')
+    .exec();
+  let cleared = 0;
+  for (const inst of pending) {
+    const ok = await clearGrnVerificationStep(String(inst._id), {
+      id: String(inst.requestedBy ?? ''),
+      email: String(inst.requestedByEmail ?? ''),
+      name: 'System seed',
+    });
+    if (ok) cleared += 1;
+  }
+  if (cleared > 0) {
+    logger.info({ cleared }, 'vendor payment GRN-verification steps auto-cleared on parked chains');
+  }
+}
+
 async function ensureVendorSamples(): Promise<void> {
   const existing = await DataRecord.countDocuments({
     typeKey: 'vendor_master',
@@ -345,7 +687,23 @@ export function syncCatalogues(): Promise<void> {
         migrateDsrDciInFlightWords(),
         migratePoStatusWords(),
         migrateOnboardingYearToBareYears(),
+        migrateDsrPrGraduation(),
+        migratePoExpeditingLinks(),
       ]);
+
+      // After the batch, not inside it: the GRN roll-up stamps the PO's
+      // expediting row, and a first boot may be the one that row was created
+      // on. Sequential, so the link backfill has always landed first.
+      await migrateGrnDeliveryRollups();
+
+      // Then the payment side: verified GRNs open their vendor payment
+      // release rows. Before backfillMissingApprovals, so a first boot opens
+      // the chain on a row it just created.
+      await migrateGrnPaymentReleases();
+
+      // Then the parked chains: GRN-verified releases that opened before the
+      // verification-step auto-clear re-park at Commercial / Finance.
+      await migrateGrnPaymentVerificationSteps();
 
       try {
         await backfillMissingApprovals();

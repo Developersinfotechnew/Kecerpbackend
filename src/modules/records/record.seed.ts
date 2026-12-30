@@ -629,6 +629,10 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
           'Commercial approval',
           'PM approval',
           'Mgmt approval',
+          // A DSR requirement that cleared the DSR sign-off chain is finished
+          // — it has graduated into the BOQ register — so its ladder ends in
+          // a terminal word, not the in-flight Mgmt approval rung.
+          'Approved',
           'RFQ sent',
           'Quotes received',
           'PO raised',
@@ -864,6 +868,36 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: true,
         align: 'right',
         sortOrder: 86,
+      }),
+      // Post-issue vendor acknowledgement: whether the vendor received the
+      // order, reviewed it, accepted it or rejected it. Not part of the PO
+      // approval chain — the chain approves the order, this word tracks the
+      // vendor's side of it. A non-required status word, so existing and
+      // draft POs read Not notified until the desk sets the vendor's word.
+      f('vendorAck', 'Vendor ack', 'status', {
+        options: ['Not notified', 'Received', 'Reviewed', 'Accepted', 'Rejected'],
+        defaultValue: 'Not notified',
+        align: 'right',
+        listColumn: true,
+        sortOrder: 87,
+      }),
+      f('vendorAckOn', 'Vendor ack on', 'date', {
+        listColumn: true,
+        align: 'right',
+        sortOrder: 88,
+      }),
+      // The vendor's word with the ack — the commercial desk's remark on a
+      // rejection or a delayed receipt.
+      f('vendorAckNote', 'Vendor ack note', 'text', {
+        listColumn: false,
+        sortOrder: 89,
+      }),
+      // The expediting row this PO's 'Accepted' acknowledgement opened,
+      // stamped by the system, not typed: the delivery tracking that follows
+      // the acknowledgement.
+      f('expeditingRef', 'Linked expediting', 'text', {
+        listColumn: false,
+        sortOrder: 90,
       }),
     ],
   },
@@ -1462,7 +1496,7 @@ f('serviceLine', 'Service line', 'select', {
     key: 'vendor_performance',
     label: 'Vendor performance',
     description:
-      'Weighted vendor scorecard on the 12 agreed SOP/PROC/CBG/001 parameters, scored monthly or quarterly. Eight carry weights totalling 100%; four are tracked indicators. Auto-fed from PO, GRN, expediting and payment data; a manual row records a review. Rating bands: 90 Excellent (preferred), 80 Good (approved), 70 Average (improve), 60 Poor (corrective action), <60 Critical (review / replacement).',
+      '',
     permissionModule: 'procurement',
     suite: 'epc',
     icon: 'gauge',
@@ -2008,13 +2042,17 @@ f('serviceLine', 'Service line', 'select', {
       // Part accepted / Rejected status closes the PO for that material with
       // the received quantity — the PO's status flips to Closed.
       f('poRef', 'PO reference', 'select', {
-        listColumn: false,
+        // A GRN without a PO books nowhere: the delivery roll-up and the
+        // payment release both key off this link, so the picker is
+        // mandatory — and it shows on the register so the link is visible.
+        required: true,
+        listColumn: true,
         sortOrder: 50,
-        optionsFrom: 'raise_po',
+        optionsFrom: 'purchase_orders',
         optionsFromScope: 'project',
         // Selecting the PO reflects its item and quantity onto the receipt,
         // so the GRN carries what the PO bought without re-typing.
-        optionsFromDetail: { item: 'item', quantity: 'quantity' },
+        optionsFromDetail: { item: 'item', quantity: 'qty' },
       }),
       f('status', 'Status', 'status', {
         options: ['Pending inspection', 'Accepted', 'Part accepted', 'Rejected'],
@@ -2073,9 +2111,9 @@ f('serviceLine', 'Service line', 'select', {
       f('poRef', 'PO reference', 'select', {
         listColumn: true,
         sortOrder: 15,
-        optionsFrom: 'raise_po',
+        optionsFrom: 'purchase_orders',
         optionsFromScope: 'project',
-        optionsFromDetail: { item: 'item', quantity: 'quantity' },
+        optionsFromDetail: { item: 'item', quantity: 'qty' },
       }),
       f('item', 'Item', 'text', { required: true, listColumn: true, sortOrder: 10 }),
       f('quantity', 'Qty', 'number', { required: true, align: 'right', min: 0, listColumn: true, sortOrder: 20 }),
@@ -2444,6 +2482,26 @@ f('serviceLine', 'Service line', 'select', {
         options: ['Draft', 'Approved', 'Locked', 'Superseded'],
         required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 70,
       }),
+    ],
+  },
+  {
+    key: 'technology_transfer',
+    label: 'Technology transfer register',
+    description: 'Technology transfer package: each item of the know-how and design basis, its owner, evidence and approval status.',
+    permissionModule: 'engineering',
+    suite: 'eptp',
+    icon: 'flask',
+    refPrefix: 'TTI',
+    titleField: 'item',
+    fields: [
+      f('item', 'Item', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      f('owner', 'Owner', 'text', { required: true, listColumn: true, sortOrder: 20 }),
+      f('status', 'Status', 'status', {
+        options: ['In progress', 'Under review', 'Approved', 'Rejected'],
+        required: true, defaultValue: 'In progress', align: 'right', listColumn: true, sortOrder: 30,
+      }),
+      f('evidence', 'Evidence', 'text', { listColumn: true, sortOrder: 40 }),
+      f('notes', 'Notes', 'text', { listColumn: false, sortOrder: 50 }),
     ],
   },
   {
@@ -3048,13 +3106,26 @@ f('serviceLine', 'Service line', 'select', {
     refPrefix: 'POA',
     titleField: 'poRef',
     fields: [
-      f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      // Live PO picker, same engine as the payment releases: the order being
+      // amended. No reflect clause — the amendment row carries its own value
+      // change, not the PO's.
+      f('poRef', 'PO reference', 'select', {
+        required: true,
+        listColumn: true,
+        sortOrder: 10,
+        optionsFrom: 'purchase_orders',
+        optionsFromScope: 'project',
+      }),
       f('amendment', 'Amendment', 'textarea', { required: true, listColumn: false, sortOrder: 20 }),
       f('valueChange', 'Value change (₹L)', 'currency', { align: 'right', listColumn: true, sortOrder: 30 }),
       f('originalApprover', 'Original PO approver', 'text', { required: true, listColumn: true, sortOrder: 40 }),
+      // Not required: the status is an engine output, not a raiser input. The
+      // form hides the field, and an absent value falls to the default
+      // 'Raised' — the chain then stamps 'Under approval' / 'Approved' itself.
+      // A required status 400'd every chain-own create ("Status is required").
       f('status', 'Status', 'status', {
         options: ['Raised', 'Under approval', 'Returned', 'Approved', 'Rejected'],
-        required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 50,
+        defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 50,
       }),
     ],
   },
@@ -3070,17 +3141,37 @@ f('serviceLine', 'Service line', 'select', {
     refPrefix: 'VPR',
     titleField: 'poRef',
     fields: [
-      f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      // Live PO picker: the order the release is against, off the Purchase
+      // orders register — picking it reflects the vendor and the PO value,
+      // the way the GRN's PO picker does.
+      f('poRef', 'PO reference', 'select', {
+        required: true,
+        listColumn: true,
+        sortOrder: 10,
+        optionsFrom: 'purchase_orders',
+        optionsFromScope: 'project',
+        optionsFromDetail: { vendor: 'vendor', amount: 'value' },
+      }),
       f('vendor', 'Vendor', 'select', { required: true, listColumn: true, sortOrder: 11, optionsFrom: 'vendor_master' }),
       f('amount', 'Amount (₹L)', 'currency', { required: true, align: 'right', listColumn: true, sortOrder: 20 }),
       f('basis', 'Release basis', 'select', {
         options: ['GRN verified', 'Work verified', 'Advance'],
         required: true, defaultValue: 'GRN verified', listColumn: true, sortOrder: 30,
       }),
-      f('grnRef', 'Linked GRN', 'text', { listColumn: true, sortOrder: 40 }),
+      // Live receipt picker: picking the GRN reflects its vendor and amount
+      // onto the release. The stored value is the receipt's picker label
+      // (its item) — the auto-opened rows carry the receipt's ref instead,
+      // and both words resolve to the same GRN in the dedupe guard.
+      f('grnRef', 'Linked GRN', 'select', {
+        listColumn: true,
+        sortOrder: 40,
+        optionsFrom: 'goods_receipts',
+        optionsFromScope: 'project',
+        optionsFromDetail: { vendor: 'vendor', amount: 'amount' },
+      }),
       f('status', 'Status', 'status', {
         options: ['Raised', 'Under approval', 'Returned', 'Approved', 'Rejected', 'Paid'],
-        required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 50,
+        defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 50,
       }),
     ],
   },
@@ -3096,7 +3187,17 @@ f('serviceLine', 'Service line', 'select', {
     refPrefix: 'VAP',
     titleField: 'poRef',
     fields: [
-      f('poRef', 'PO reference', 'text', { required: true, listColumn: true, sortOrder: 10 }),
+      // Live PO picker, the same one the vendor payment release uses: the
+      // order the advance is against, off the Purchase orders register —
+      // picking it reflects the vendor and the PO value.
+      f('poRef', 'PO reference', 'select', {
+        required: true,
+        listColumn: true,
+        sortOrder: 10,
+        optionsFrom: 'purchase_orders',
+        optionsFromScope: 'project',
+        optionsFromDetail: { vendor: 'vendor', amount: 'value' },
+      }),
       f('vendor', 'Vendor', 'select', { required: true, listColumn: true, sortOrder: 11, optionsFrom: 'vendor_master' }),
       f('amount', 'Amount (₹L)', 'currency', { required: true, align: 'right', listColumn: true, sortOrder: 20 }),
       // WIP Finance report (client): the actual column is read per
@@ -3111,9 +3212,11 @@ f('serviceLine', 'Service line', 'select', {
         options: ['Yes', 'No'],
         required: true, defaultValue: 'No', listColumn: true, sortOrder: 30,
       }),
+      // Not required: chain-stamped word, hidden from the raise form — an
+      // absent value falls to the default 'Raised', the chain stamps the rest.
       f('status', 'Status', 'status', {
         options: ['Raised', 'Under approval', 'Returned', 'Approved', 'Rejected'],
-        required: true, defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 40,
+        defaultValue: 'Raised', align: 'right', listColumn: true, sortOrder: 40,
       }),
     ],
   },

@@ -1,7 +1,7 @@
 import { Types } from 'mongoose';
 
 import { logger } from '../../core/logger/index.js';
-import { DataRecord } from '../records/record.model.js';
+import { DataRecord, type IRecord } from '../records/record.model.js';
 import { getTypeOrFail, createRecord, updateRecord, type Actor } from '../records/record.service.js';
 import { notify } from '../notifications/notification.service.js';
 
@@ -371,6 +371,158 @@ export async function raisePurchaseRequirementForMilestone(params: {
     logger.warn(
       { milestone: params.entityId, err: String(err) },
       'milestone release procurement handoff failed',
+    );
+  }
+}
+
+/**
+ * A DSR-raised requirement that clears its DSR sign-off chain becomes BOQ:
+ * the requirement graduates into the project's BOQ register, one line per
+ * line item, each still pointing back at its source DSR day.
+ *
+ * Best-effort like the milestone handoff — a failure is logged and must
+ * never fail the PM's final approval. Idempotent: the graduation stamps a
+ * `graduatedToBoq` flag onto the requirement (a non-seeded data key, stored
+ * the way `approvalId` is), so a second chain completion or a re-submitted
+ * chain does not raise the same BOQ lines again. The requirement's own
+ * `boqRef` column — the source line it buys from, picked on the form — is
+ * left alone; it is the graduate, not the marker.
+ *
+ * No approval chain opens on the new BOQ lines: they are created through the
+ * record service, not the controller's create path, so the boq_register
+ * trigger never sees them. The DSR chain just sanctioned the requirement,
+ * so a line born from it lands Approved — the register's own word for a
+ * BOQ line RFQ / PO screens can already buy against — and must not park
+ * behind a second chain. The requirement's own stage (already Mgmt
+ * approval from the chain's standard status sync) is what tells the DSR
+ * requirement register it has graduated.
+ */
+export async function createBoqLineFromRequirement(params: {
+  prRef: string;
+  projectId: Types.ObjectId | null;
+  actor: Actor;
+}): Promise<void> {
+  try {
+    const pr = await DataRecord.findOne({
+      typeKey: 'purchase_requirements',
+      ref: params.prRef,
+      deletedAt: null,
+    })
+      .select('data projectId')
+      .exec();
+    if (!pr) return;
+    const prd = pr.data as Record<string, unknown>;
+    const dsrRef = String(prd.dsrRef ?? '').trim();
+    if (!dsrRef) return; // not a DSR requirement — nothing to graduate.
+
+    // Already graduated? The flag is a list of the BQ refs this requirement
+    // already raised; a second completion of the chain must not raise them
+    // again.
+    if (Array.isArray(prd.graduatedToBoq) && prd.graduatedToBoq.length > 0) return;
+
+    const projectId = pr.projectId ?? params.projectId;
+
+    // One line per line item when the requirement carries a table, else the
+    // head's single item / qty.
+    type GradItem = { description: string; quantity?: number | undefined; unit?: string };
+    const num = (v: unknown): number | undefined => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : undefined;
+    };
+    const lines = prd.lines as { item?: unknown; qty?: unknown; uom?: unknown }[] | undefined;
+    const gradItems: GradItem[] =
+      Array.isArray(lines) && lines.length > 0
+        ? lines.map((l) => ({
+            description: String(l.item ?? '').trim(),
+            quantity: num(l.qty),
+            unit: String(l.uom ?? '').trim(),
+          }))
+        : [{ description: String(prd.item ?? '').trim(), quantity: num(prd.quantity) }];
+
+    // The register's own unit select (MT / Set / No / Sq m / …): the site's
+    // free-text UoM is matched case-insensitively, and a word the register
+    // knows no option for lands on 'No' — the generic count unit — rather
+    // than failing the whole graduation on one unclassifiable line.
+    const boqType = await getTypeOrFail('boq_register');
+    const unitOptions: string[] =
+      boqType.fields.find((f) => f.key === 'unit')?.options ?? [];
+    const canonicalUnit = (raw: string): string => {
+      const hit = unitOptions.find((o) => o.toLowerCase() === raw.toLowerCase());
+      return hit ?? 'No';
+    };
+
+    const created: IRecord[] = [];
+    for (const g of gradItems) {
+      if (g.description === '') continue;
+      const boq = await createRecord(
+        boqType,
+        {
+          projectId: projectId ?? null,
+          data: {
+            // The graduate lines form their own BOQ document: the document
+            // number is the source requirement's ref, so the desk's
+            // document-grouped view shows them under it instead of sinking
+            // them into the unnumbered tail where they go unnoticed.
+            boqNo: params.prRef,
+            description: g.description,
+            unit: canonicalUnit(g.unit || ''),
+            revision: 'Rev-A',
+            // The requirement's value is the whole purchase, not this line's
+            // price — the line's money stays blank for the BOQ desk to price.
+            // `num` already dropped zero / blank quantities.
+            ...(g.quantity !== undefined ? { quantity: g.quantity } : {}),
+            status: 'Approved',
+            // Which DSR day this line was raised from — the desk's own live
+            // DSR picker reads it back.
+            dsrRef,
+          },
+        },
+        params.actor,
+      );
+      created.push(boq);
+    }
+
+    if (created.length === 0) return;
+
+    // Mark the requirement graduated — the marker is the list of BQ refs it
+    // raised, so a re-run chain cannot raise them again. The requirement's
+    // own stage already moved to Mgmt approval via the chain's standard
+    // status sync, and its source BOQ ref (if the site picked one) is left
+    // intact; the graduate lines live in the BOQ register themselves.
+    const createdRefs = created.map((c) => String(c.ref));
+    prd.graduatedToBoq = createdRefs;
+    pr.data = prd;
+    pr.markModified('data');
+    await pr.save();
+
+    // The commercial desk owns the BOQ register, so it pings when a
+    // requirement graduates into it — the same audience the milestone
+    // handoff notifies.
+    const owners = await (await import('../admin/user.model.js')).User.find(
+      { roleName: 'commercialfinance', deletedAt: null },
+    ).select('id name email').exec();
+    for (const owner of owners) {
+      await notify({
+        recipientId: String(owner.id),
+        recipientEmail: owner.email,
+        actorId: params.actor.id,
+        actorEmail: params.actor.email,
+        actorName: params.actor.name,
+        action: 'forwarded',
+        entity: 'boq_register',
+        entityId: createdRefs[0] ?? params.prRef,
+        remark: `Requirement ${params.prRef} approved — its ${created.length} line${created.length > 1 ? 's' : ''} added to the BOQ register.`,
+      });
+    }
+
+    logger.info(
+      { pr: params.prRef, dsrRef, lines: created.map((c) => c.ref) },
+      'requirement graduated into the BOQ register',
+    );
+  } catch (err) {
+    logger.warn(
+      { pr: params.prRef, err: String(err) },
+      'requirement -> BOQ graduation failed',
     );
   }
 }

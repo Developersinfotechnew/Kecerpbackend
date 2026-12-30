@@ -820,7 +820,7 @@ export const NAV_SEED: NavSeed[] = [
     label: 'Vendor performance',
     icon: 'gauge',
     description:
-      'Weighted scorecard on the 12 agreed SOP parameters, auto-fed from PO, GRN, expediting and payment data. Rating bands: Excellent / Good / Average / Poor / Critical.',
+      '',
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
     sortOrder: 219,
@@ -837,19 +837,6 @@ export const NAV_SEED: NavSeed[] = [
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
     sortOrder: 220,
-  },
-  {
-    // CR-28: propose a new vendor. Finance verifies, Procurement Head
-    // approves; the approval opens the vendor in the Vendor master.
-    suite: 'epc',
-    group: 'Commercial',
-    path: '/registers/vendor_onboarding',
-    label: 'Vendor onboarding',
-    icon: 'user',
-    description: 'Propose a new vendor: GSTIN and bank verified by Finance, approved by Procurement.',
-    requiredPermission: 'procurement:view',
-    modules: ['procurement'],
-    sortOrder: 221,
   },
   {
     suite: 'epc',
