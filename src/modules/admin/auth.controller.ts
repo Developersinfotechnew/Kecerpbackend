@@ -8,8 +8,10 @@ import { env } from '../../config/env.js';
 import { errors } from '../../core/errors/index.js';
 import { logger } from '../../core/logger/index.js';
 import type { AuthUser } from '../../core/types/auth.js';
-import { clientIp, sha256 } from './audit.service.js';
+import { clientIp, record, sha256 } from './audit.service.js';
 import { RefreshToken } from './refresh-token.model.js';
+import { PasswordResetOtp } from './password-reset-otp.model.js';
+import { issuePasswordResetOtp } from './otp-delivery.service.js';
 import { Role } from './role.model.js';
 import { moduleAccessPermissions, User, type ModuleAccessLevel } from './user.model.js';
 import {
@@ -257,6 +259,192 @@ export async function meController(req: Request, res: Response): Promise<void> {
       user: toClientUser(user),
     },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Password reset via a single OTP delivered to both email and phone.
+//
+//   POST /auth/reset/request   { email }          → issue + deliver the code
+//   POST /auth/reset/verify    { email, code, newPassword }
+//
+// The same 6-digit code is sent to the account's email AND phone, so the
+// owner can read it on either channel. The raw code is never stored — only
+// its SHA-256. On a successful verify the user's password is replaced, every
+// refresh-token family is revoked (all other sessions die), and the code is
+// burned.
+// ---------------------------------------------------------------------------
+
+// Anti-abuse throttle: how many codes one account may have in flight inside
+// a rolling window. A real forgotten password needs one; a scanner hammering
+// issue requests is capped here.
+const ISSUES_PER_WINDOW = 5;
+const ISSUE_WINDOW_MS = 15 * 60 * 1000;
+const PASSWORD_MIN_LENGTH = 8;
+
+/** Revokes every live refresh-token family for a user, killing all sessions. */
+async function revokeAllSessions(userId: string): Promise<void> {
+  await RefreshToken.updateMany(
+    { userId, revokedAt: null },
+    { $set: { revokedAt: new Date() } },
+  ).exec();
+}
+
+export async function requestPasswordResetController(req: Request, res: Response): Promise<void> {
+  const email = String(req.body?.email ?? '').toLowerCase().trim();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    // Ask for a valid address up front, but keep the eventual "sent" reply
+    // identical for a valid-unknown email so the form is not an oracle.
+    throw errors.validation('Enter a valid email address');
+  }
+
+  const user = await User.findOne({ email, deletedAt: null }).select('+passwordHash').exec();
+
+  // Same response for every valid-looking email. Unknown emails take the
+  // timing equaliser (a dummy compare) and skip delivery, so the shape and
+  // the latency match a real issue. Telling the caller which emails exist
+  // would let an attacker harvest the roster.
+  if (!user) {
+    await dummyCompare();
+    await record({
+      actorId: null,
+      actorEmail: email,
+      actorRole: '',
+      action: 'password_reset_request_unknown',
+      entity: 'user',
+      entityId: email,
+      ip: clientIp(req),
+      userAgent: String(req.headers['user-agent'] ?? ''),
+    });
+    res.json({ ok: true, data: { sent: true } });
+    return;
+  }
+
+  // A disabled account is not revivable through self-serve.
+  if (!user.isActive) {
+    throw errors.forbidden('This account is disabled');
+  }
+
+  // Throttle re-issues.
+  const windowStart = new Date(Date.now() - ISSUE_WINDOW_MS);
+  const recent = await PasswordResetOtp.countDocuments({
+    userId: user._id,
+    createdAt: { $gte: windowStart },
+  }).exec();
+  if (recent >= ISSUES_PER_WINDOW) {
+    throw errors.rateLimited('Too many reset requests. Try again in a few minutes.');
+  }
+
+  // One code, both channels.
+  const { code, delivery } = await issuePasswordResetOtp(user.email, user.phone ?? '');
+
+  const otpDoc = await PasswordResetOtp.create({
+    userId: user._id,
+    email: user.email,
+    otpHash: sha256(code),
+    attemptCount: 0,
+    expiresAt: new Date(Date.now() + env.otpTtlMinutes * 60 * 1000),
+    ip: clientIp(req),
+    userAgent: String(req.headers['user-agent'] ?? ''),
+  });
+
+  await record({
+    actorId: null,
+    actorEmail: user.email,
+    actorRole: user.roleName,
+    action: 'password_reset_otp_issued',
+    entity: 'user',
+    entityId: String(user._id),
+    before: null,
+    after: {
+      emailChannel: delivery.emailDelivered,
+      phoneChannel: delivery.phoneDelivered,
+      devEcho: delivery.devOtp !== undefined,
+    },
+    ip: clientIp(req),
+    userAgent: String(req.headers['user-agent'] ?? ''),
+  });
+
+  logger.info({ userId: String(user._id), emailDelivered: delivery.emailDelivered, phoneDelivered: delivery.phoneDelivered, devEcho: delivery.devOtp !== undefined, ref: String(otpDoc._id) }, 'password reset OTP issued');
+
+  res.json({
+    ok: true,
+    data: {
+      sent: true,
+      // Dev echo only: when no transport was configured the code is surfaced
+      // here so the flow is testable end-to-end. Never populated in a setup
+      // where a real channel actually delivered it.
+      ...(delivery.devOtp ? { devOtp: delivery.devOtp } : {}),
+    },
+  });
+}
+
+export async function verifyPasswordResetController(req: Request, res: Response): Promise<void> {
+  const email = String(req.body?.email ?? '').toLowerCase().trim();
+  const code = String(req.body?.code ?? '').trim();
+  const newPassword = String(req.body?.newPassword ?? '');
+
+  if (!email || code.length !== 6 || newPassword.length === 0) {
+    throw errors.validation('Email, 6-digit code and a new password are required');
+  }
+  if (newPassword.length < PASSWORD_MIN_LENGTH) {
+    throw errors.validation(`Password must be at least ${PASSWORD_MIN_LENGTH} characters`);
+  }
+
+  const user = await User.findOne({ email, deletedAt: null }).select('+passwordHash').exec();
+  if (!user) {
+    // Unknown email reads the same as a bad code — no enumeration.
+    throw errors.validation('Code was not accepted. Check the details and try again.');
+  }
+
+  // The newest live code for this account; older ones are superseded.
+  const otp = await PasswordResetOtp.findOne({ userId: user._id })
+    .sort({ createdAt: -1 })
+    .exec();
+
+  const badCode = (): Error => errors.validation('Code was not accepted. Check the details and try again.');
+  const burn = async (): Promise<void> => {
+    if (otp) await PasswordResetOtp.deleteOne({ _id: otp._id }).exec();
+  };
+
+  if (!otp || otp.usedAt || otp.expiresAt.getTime() < Date.now()) {
+    throw badCode();
+  }
+  if (otp.attemptCount >= env.otpMaxAttempts) {
+    await burn();
+    throw errors.validation('Too many attempts for this code. Request a new one.');
+  }
+
+  const match = sha256(code) === otp.otpHash;
+  if (!match) {
+    otp.attemptCount += 1;
+    await otp.save();
+    throw badCode();
+  }
+
+  // Success — replace the password, burn the code, kill every session.
+  user.passwordHash = await bcrypt.hash(newPassword, env.bcryptRounds);
+  user.failedLoginCount = 0;
+  user.lockedUntil = null;
+  await user.save();
+
+  await PasswordResetOtp.deleteOne({ _id: otp._id }).exec();
+  await revokeAllSessions(String(user._id));
+
+  await record({
+    actorId: null,
+    actorEmail: user.email,
+    actorRole: user.roleName,
+    action: 'password_reset_completed',
+    entity: 'user',
+    entityId: String(user._id),
+    after: { sessionsRevoked: true },
+    ip: clientIp(req),
+    userAgent: String(req.headers['user-agent'] ?? ''),
+  });
+
+  logger.info({ userId: String(user._id) }, 'password reset completed, all sessions revoked');
+
+  res.json({ ok: true, data: { reset: true } });
 }
 
 /** Issues a new access plus refresh pair, recording the refresh token hashed. */

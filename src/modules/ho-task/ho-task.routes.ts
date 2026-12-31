@@ -30,6 +30,13 @@ import { Notification } from '../notifications/notification.model.js';
  * - Updating is the employee's own task, or the assigner's. The middleware
  *   gate is `ho-task:update`; the route adds the ownership check, because a
  *   granted update must not let one employee rewrite another's task.
+ *
+ * The HoTask collection is shared with the KEC CRM (one database, see
+ * core/db/shared-connection.ts). Ownership is decided by email — the
+ * assigneeEmail / assignedByEmail stamped on the row — not by the local
+ * user ObjectId, so a task assigned from the CRM is updatable here and
+ * vice versa. The assignee picker and completion notification still
+ * resolve against the ERP's own roster.
  */
 export const hoTaskRouter = Router();
 
@@ -45,6 +52,7 @@ function serialize(doc: {
   assigneeRole: string;
   assignedById: unknown;
   assignedByName: string;
+  assignedByEmail: string;
   category: string;
   department: string;
   projectId: unknown;
@@ -72,6 +80,7 @@ function serialize(doc: {
     assignedBy: {
       id: String(doc.assignedById),
       name: doc.assignedByName,
+      email: doc.assignedByEmail,
     },
     category: doc.category,
     department: doc.department,
@@ -119,18 +128,26 @@ hoTaskRouter.get(
     const user = req.user;
     if (!user) throw errors.unauthenticated();
 
-    const tasks = await HoTask.find({ assignedById: user.id }).exec();
+    // The shared row is written by either app; the caller's email is the
+    // join key back to tasks they assigned from the CRM as well as here.
+    const tasks = await HoTask.find({ assignedByEmail: user.email.toLowerCase() }).exec();
     const byAssignee = new Map<string, { name: string; total: number; completed: number; pending: number; progressSum: number }>();
     for (const t of tasks) {
-      const row = byAssignee.get(String(t.assigneeId)) ?? { name: t.assigneeName, total: 0, completed: 0, pending: 0, progressSum: 0 };
+      // Key by email: the same person's row written from the CRM carries a
+      // different local ObjectId, but the same assigneeEmail.
+      const key = t.assigneeEmail.toLowerCase();
+      const row = byAssignee.get(key) ?? { name: t.assigneeName, total: 0, completed: 0, pending: 0, progressSum: 0 };
       row.total += 1;
       if (t.status === 'completed') row.completed += 1;
       else row.pending += 1;
       row.progressSum += t.progress ?? 0;
-      byAssignee.set(String(t.assigneeId), row);
+      byAssignee.set(key, row);
     }
-    const rows = Array.from(byAssignee.entries()).map(([id, r]) => ({
-      id,
+    // Row key is the assignee's email, not the local user id — the picker
+    // (users endpoint) still hands out ids, but the shared rows are joined
+    // by email so a person assigned from the CRM lands in the same row.
+    const rows = Array.from(byAssignee.entries()).map(([email, r]) => ({
+      email,
       name: r.name,
       total: r.total,
       completed: r.completed,
@@ -159,7 +176,7 @@ hoTaskRouter.get(
 
     const filter: Record<string, unknown> = {};
     const MANAGEMENT_ROLES = new Set(['superadmin', 'pmcdirector', 'ceo']);
-    if (!MANAGEMENT_ROLES.has(user.role)) filter.assigneeId = user.id;
+    if (!MANAGEMENT_ROLES.has(user.role)) filter.assigneeEmail = user.email.toLowerCase();
 
     const tasks = await HoTask.find(filter).exec();
 
@@ -178,7 +195,9 @@ hoTaskRouter.get(
       if (t.status === 'completed') d.completed += 1;
       d.progressSum += t.progress ?? 0;
 
-      const key = String(t.assigneeId);
+      // Key by email: the same person's rows written from the CRM carry a
+      // different local ObjectId, but the same assigneeEmail.
+      const key = t.assigneeEmail.toLowerCase();
       let e = byEmp.get(key);
       if (!e) {
         e = { name: t.assigneeName, department: dept, total: 0, completed: 0, progressSum: 0 };
@@ -211,7 +230,7 @@ hoTaskRouter.get(
       .sort({ name: 1 })
       .exec();
     for (const u of roster) {
-      const key = String(u._id);
+      const key = u.email.toLowerCase();
       if (!byEmp.has(key)) {
         byEmp.set(key, {
           name: u.name,
@@ -223,9 +242,10 @@ hoTaskRouter.get(
       }
     }
 
+    // Employee rows are keyed by email — the cross-app join key.
     const employees = Array.from(byEmp.entries())
-      .map(([id, r]) => ({
-        id,
+      .map(([email, r]) => ({
+        email,
         name: r.name,
         department: r.department,
         total: r.total,
@@ -272,7 +292,13 @@ hoTaskRouter.get(
       filter.category = category;
     }
     if (req.query.projectId) filter.projectId = req.query.projectId;
-    if (req.query.mine !== '1' && req.query.assignee) filter.assigneeId = req.query.assignee;
+    // ?assignee may be this app's local user id (the picker value) or an
+    // email; resolve it to the email that the shared row carries.
+    if (req.query.mine !== '1' && req.query.assignee) {
+      const assigneeParam = String(req.query.assignee);
+      const byId = await User.findById(assigneeParam).exec().catch(() => null);
+      filter.assigneeEmail = (byId ? byId.email : assigneeParam).toLowerCase();
+    }
     // Free-text over title, description, note, linked ref.
     const q = String(req.query.search ?? '').trim();
     if (q) {
@@ -290,7 +316,7 @@ hoTaskRouter.get(
     // who gets to read other people's tasks.
     const MANAGEMENT_ROLES = new Set(['superadmin', 'pmcdirector', 'ceo']);
     const isManagement = MANAGEMENT_ROLES.has(user.role);
-    if (!isManagement || req.query.mine === '1') filter.assigneeId = user.id;
+    if (!isManagement || req.query.mine === '1') filter.assigneeEmail = user.email.toLowerCase();
 
     const docs = await HoTask.find(filter).sort({ createdAt: -1 }).limit(500).exec();
     res.json({ ok: true, data: docs.map(serialize) });
@@ -366,6 +392,7 @@ hoTaskRouter.post(
       assigneeRole: assignee.roleName,
       assignedById: user.id,
       assignedByName: user.name,
+      assignedByEmail: user.email,
       category,
       department,
       projectId: projectDoc ? projectDoc._id : null,
@@ -394,8 +421,13 @@ hoTaskRouter.patch(
     const doc = await HoTask.findById(req.params.id).exec();
     if (!doc) throw errors.notFound('Task not found');
 
-    const isAssignee = String(doc.assigneeId) === user.id;
-    const isAssigner = String(doc.assignedById) === user.id;
+    // Ownership is by email, not the local ObjectId: the shared row may
+    // have been written by the CRM, where this person's id is different.
+    // Rows migrated before the email field existed fall back to the local id.
+    const isAssignee = doc.assigneeEmail.toLowerCase() === user.email.toLowerCase();
+    const isAssigner = doc.assignedByEmail
+      ? doc.assignedByEmail.toLowerCase() === user.email.toLowerCase()
+      : String(doc.assignedById) === user.id;
     if (!isAssignee && !isAssigner) {
       throw errors.forbidden('Only the assignee or the assigner may update this task');
     }
@@ -452,18 +484,30 @@ hoTaskRouter.patch(
 
     await doc.save();
 
-    // Notify the assigner when the assignee completes the task.
-    if (doc.status === 'completed' && isAssignee && String(doc.assignedById) !== user.id) {
-      await Notification.create({
-        userId: doc.assignedById,
-        actorId: user.id,
-        actorEmail: user.email,
-        actorName: user.name,
-        action: 'completed',
-        entity: 'ho_task',
-        entityId: String(doc._id),
-        remark: `${user.name} completed task: ${doc.title}`,
-      });
+    // Notify the assigner when the assignee completes the task. The assigner
+    // is resolved by email against THIS app's users: the shared row may have
+    // been assigned from the CRM, where the id is different. Skip quietly
+    // when the email is unknown here (the other app's copy fires).
+    if (doc.status === 'completed' && isAssignee) {
+      const assignerKey = doc.assignedByEmail || String(doc.assignedById);
+      const assigner = await User.findOne({
+        email: assignerKey.toLowerCase(),
+        isActive: true,
+      })
+        .exec()
+        .catch(() => null);
+      if (assigner && String(assigner._id) !== String(user.id)) {
+        await Notification.create({
+          userId: assigner._id,
+          actorId: user.id,
+          actorEmail: user.email,
+          actorName: user.name,
+          action: 'completed',
+          entity: 'ho_task',
+          entityId: String(doc._id),
+          remark: `${user.name} completed task: ${doc.title}`,
+        });
+      }
     }
 
     res.json({ ok: true, data: serialize(doc) });

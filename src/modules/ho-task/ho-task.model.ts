@@ -1,13 +1,20 @@
-import { Schema, model, type Document, type Types } from 'mongoose';
+import { Schema, type Document, type Types } from 'mongoose';
+
+import { sharedConnection } from '../../core/db/shared-connection.js';
 
 /**
- * Head Office Task Assign.
+ * Head Office Task Assign — shared with the KEC CRM.
  *
- * A head-office work item: a super admin or director assigns it to an
- * employee by id. The assigner is stamped at create time and frozen —
- * updates never touch `assignedBy`. The employee (or the assigner) then
- * moves the status and writes the update note, with `updatedAt` keeping
- * the last-activity stamp that the overview table sorts by.
+ * This model is NOT bound to the ERP's own database. It is bound to the
+ * shared connection (`SHARED_MONGO_URI`), the one collection that both the
+ * ERP and the CRM read and write. Edit a task in either app and it shows
+ * up in the other; the two apps never hold a private copy.
+ *
+ * Cross-app ownership is keyed by email: `assigneeEmail` and
+ * `assignedByEmail` are the stable join key (the same person has a
+ * different user ObjectId in each app, but the identity seed keeps the
+ * same login email in both). `assigneeId` / `assignedById` stay as local
+ * ObjectIds of the app that last wrote the row — informational only.
  */
 
 export type HoTaskStatus = 'open' | 'in_progress' | 'blocked' | 'completed';
@@ -44,6 +51,10 @@ export interface IHoTask extends Document {
   /** The assigner's id — stamped once at create, never overwritten. */
   assignedById: Types.ObjectId;
   assignedByName: string;
+
+  /** The assigner's login email — the cross-app join key. Stamped at
+   *   create, never overwritten, the same way as `assignedById`. */
+  assignedByEmail: string;
 
   /** Which kind of work this is. Free-choice kept in the enum above so the
    *   overview can group by it. */
@@ -88,10 +99,11 @@ const hoTaskSchema = new Schema<IHoTask>(
     description: { type: String, required: true, trim: true },
     assigneeId: { type: Schema.Types.ObjectId, required: true, index: true },
     assigneeName: { type: String, required: true },
-    assigneeEmail: { type: String, required: true },
+    assigneeEmail: { type: String, required: true, index: true },
     assigneeRole: { type: String, required: true },
     assignedById: { type: Schema.Types.ObjectId, required: true },
     assignedByName: { type: String, required: true },
+    assignedByEmail: { type: String, required: true, index: true },
     category: {
       type: String,
       enum: HO_TASK_CATEGORIES,
@@ -128,4 +140,4 @@ const hoTaskSchema = new Schema<IHoTask>(
 /** The overview list: active, newest first. */
 hoTaskSchema.index({ createdAt: -1 });
 
-export const HoTask = model<IHoTask>('HoTask', hoTaskSchema);
+export const HoTask = sharedConnection.model<IHoTask>('HoTask', hoTaskSchema);

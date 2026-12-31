@@ -3,6 +3,7 @@ import http from 'node:http';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { connectMongo, disconnectMongo } from './core/db/index.js';
+import { connectSharedMongo, disconnectSharedMongo } from './core/db/shared-connection.js';
 import { logger } from './core/logger/index.js';
 import { syncCatalogues } from './seed-sync.js';
 import { checkDprEscalations } from './modules/records/dpr.service.js';
@@ -16,6 +17,9 @@ import { checkDprEscalations } from './modules/records/dpr.service.js';
  */
 async function main(): Promise<void> {
   await connectMongo();
+  // The shared connection hosts the ho-task register, shared with the CRM.
+  // It must be up before the app listens, for the same reason as Mongo.
+  await connectSharedMongo();
 
   // Awaited, not fire-and-forget: the first /api/nav call must not answer with
   // a partially synced catalogue. syncCatalogues never throws — it catches and
@@ -57,7 +61,7 @@ async function main(): Promise<void> {
       if (err) {
         logger.error({ err }, 'error during server close');
       }
-      void disconnectMongo()
+      void Promise.all([disconnectMongo(), disconnectSharedMongo()])
         .then(() => process.exit(0))
         .catch((closeErr: unknown) => {
           logger.error({ err: closeErr }, 'error closing mongo');

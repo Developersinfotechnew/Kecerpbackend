@@ -15,9 +15,12 @@
     "test": "node --test --import tsx test/**/*.test.ts",
     "seed": "tsx src/scripts/seed.ts",
     "audit:chains": "tsx src/scripts/audit-chains.ts",
+    "migrate:ho-tasks": "tsx src/scripts/migrate-ho-tasks.ts",
     "seed:reset": "tsx src/scripts/seed.ts --reset"
   },
   "dependencies": {
+    "@aws-sdk/client-ses": "^3.1200.0",
+    "@aws-sdk/client-sns": "^3.1200.0",
     "bcryptjs": "^3.0.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
@@ -26,6 +29,7 @@
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.18.1",
+    "nodemailer": "^6.10.1",
     "pino": "^9.9.4",
     "pino-http": "^10.5.0",
     "redis": "^5.8.2"

@@ -54,6 +54,7 @@ export async function createUserController(req: Request, res: Response): Promise
     name?: string;
     password?: string;
     role?: string;
+    phone?: string;
     projectIds?: string[];
     clientIds?: string[];
   };
@@ -99,9 +100,15 @@ export async function createUserController(req: Request, res: Response): Promise
     }
   }
 
+  // Optional phone for the SMS OTP channel. E.164 (starts with +) — the same
+  // shape the SMS sender requires. Blank/omitted is fine (the user just
+  // won't receive SMS codes).
+  const phone = body.phone ? String(body.phone).trim() : '';
+
   const user = await User.create({
     email,
     name: String(body.name).trim(),
+    phone,
     passwordHash,
     roleId: role._id,
     roleName: role.name,
@@ -204,6 +211,7 @@ export async function updateUserController(req: Request, res: Response): Promise
     name?: string;
     email?: string;
     role?: string;
+    phone?: string;
     isActive?: boolean;
     projectIds?: string[];
     clientIds?: string[];
@@ -218,6 +226,7 @@ export async function updateUserController(req: Request, res: Response): Promise
   const before = {
     name: user.name,
     email: user.email,
+    phone: user.phone,
     role: user.roleName,
     isActive: user.isActive,
     projectScopeAll: user.projectScopeAll,
@@ -225,6 +234,9 @@ export async function updateUserController(req: Request, res: Response): Promise
   };
 
   if (body.name !== undefined) user.name = String(body.name).trim();
+
+  // Optional phone for the SMS OTP channel; blank clears it.
+  if (body.phone !== undefined) user.phone = String(body.phone).trim();
 
   // Email is the login id, so a change has to stay unique. Check before the
   // write: the unique index would throw a raw duplicate-key error otherwise,
@@ -284,6 +296,7 @@ export async function updateUserController(req: Request, res: Response): Promise
   const after = {
     name: user.name,
     email: user.email,
+    phone: user.phone,
     role: user.roleName,
     isActive: user.isActive,
     projectScopeAll: user.projectScopeAll,

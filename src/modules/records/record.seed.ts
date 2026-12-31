@@ -1168,8 +1168,11 @@ f('serviceLine', 'Service line', 'select', {
       f('clearedBy', 'Cleared by', 'text', { listColumn: true, sortOrder: 31 }),
       f('clearedOn', 'Cleared on', 'date', { listColumn: false, sortOrder: 32 }),
       f('clearanceRemark', 'Clearance remarks', 'textarea', { listColumn: false, sortOrder: 33 }),
+      // Set when an RFQ needs no technical evaluation: the commercial
+      // comparison opens for every invited supplier, no marks/decisions.
+      f('skipTech', 'Technical stage skipped', 'boolean', { listColumn: false, sortOrder: 34 }),
       f('status', 'Status', 'status', {
-        options: ['In progress', 'Cleared', 'Awarded'],
+        options: ['In progress', 'Cleared', 'Commercial only', 'Awarded'],
         required: true, defaultValue: 'In progress', align: 'right', listColumn: true, sortOrder: 40,
       }),
     ],

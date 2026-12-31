@@ -122,21 +122,23 @@ interface UserSeed {
   name: string;
   role: string;
   projects: 'all' | string[];
+  /** Phone the OTP is also delivered to (dual-channel reset). */
+  phone: string;
 }
 
 const USERS: UserSeed[] = [
-  { email: 'admin@kec.in', name: 'KEC Administrator', role: 'superadmin', projects: 'all' },
-  { email: 'ceo@kec.in', name: 'KEC Chief Executive', role: 'ceo', projects: 'all' },
-  { email: 'director@kec.in', name: 'PMC Project Director', role: 'pmcdirector', projects: ['LKO', 'IDR'] },
-  { email: 'pm@kec.in', name: 'Rakesh Verma', role: 'projectmanager', projects: ['LKO', 'IDR'] },
-  { email: 'site@kec.in', name: 'Imran Qureshi', role: 'siteengineer', projects: ['LKO'] },
-  { email: 'procurement@kec.in', name: 'Neha Sharma', role: 'procurement', projects: ['LKO', 'KNP', 'JPR'] },
-  { email: 'stores@kec.in', name: 'Devendra Yadav', role: 'storekeeper', projects: ['LKO'] },
-  { email: 'finance@kec.in', name: 'Priya Menon', role: 'commercialfinance', projects: 'all' },
-  { email: 'compliance@kec.in', name: 'Anand Pillai', role: 'compliance', projects: 'all' },
-  { email: 'hr@kec.in', name: 'Kavita Deshmukh', role: 'hr', projects: 'all' },
-  { email: 'backoffice@kec.in', name: 'Sunita Rao', role: 'backoffice', projects: 'all' },
-  { email: 'developer@kec.in', name: 'Developers Infotech', role: 'developer', projects: 'all' },
+  { email: 'admin@kec.in', name: 'KEC Administrator', role: 'superadmin', projects: 'all', phone: '+919876500001' },
+  { email: 'ceo@kec.in', name: 'KEC Chief Executive', role: 'ceo', projects: 'all', phone: '+919876500002' },
+  { email: 'director@kec.in', name: 'PMC Project Director', role: 'pmcdirector', projects: ['LKO', 'IDR'], phone: '+919876500003' },
+  { email: 'pm@kec.in', name: 'Rakesh Verma', role: 'projectmanager', projects: ['LKO', 'IDR'], phone: '+919876500004' },
+  { email: 'site@kec.in', name: 'Imran Qureshi', role: 'siteengineer', projects: ['LKO'], phone: '+919876500005' },
+  { email: 'procurement@kec.in', name: 'Neha Sharma', role: 'procurement', projects: ['LKO', 'KNP', 'JPR'], phone: '+919876500006' },
+  { email: 'stores@kec.in', name: 'Devendra Yadav', role: 'storekeeper', projects: ['LKO'], phone: '+919876500007' },
+  { email: 'finance@kec.in', name: 'Priya Menon', role: 'commercialfinance', projects: 'all', phone: '+919876500008' },
+  { email: 'compliance@kec.in', name: 'Anand Pillai', role: 'compliance', projects: 'all', phone: '+919876500009' },
+  { email: 'hr@kec.in', name: 'Kavita Deshmukh', role: 'hr', projects: 'all', phone: '+919876500010' },
+  { email: 'backoffice@kec.in', name: 'Sunita Rao', role: 'backoffice', projects: 'all', phone: '+919876500011' },
+  { email: 'developer@kec.in', name: 'Developers Infotech', role: 'developer', projects: 'all', phone: '+919876500012' },
 ];
 
 async function main(): Promise<void> {
@@ -389,6 +391,7 @@ async function seedUsers(clientId: string): Promise<void> {
           projectScopeAll: role.projectScopeAll,
           projectIds,
           clientIds: [clientId],
+          phone: seed.phone,
           isActive: true,
           deletedAt: null,
           // Seeded users are pre-approved. The approval gate protects users
