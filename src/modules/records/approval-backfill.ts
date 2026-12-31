@@ -95,8 +95,10 @@ export async function backfillMissingApprovals(): Promise<void> {
     const safeAmount = Number.isFinite(amount) && amount >= 0 ? amount : 0;
 
     const createdBy = record.createdBy;
-    if (!createdBy?.id) {
-      // No creator to attribute the chain to; skip rather than forge an id.
+    if (!createdBy?.id || !/^[a-f0-9]{24}$/i.test(String(createdBy.id))) {
+      // No creator to attribute the chain to — either missing entirely or not a
+      // valid ObjectId (seed/demo rows). Skip rather than forge an id; a
+      // thrown BSONError here is what used to spam the log on every boot.
       continue;
     }
 
