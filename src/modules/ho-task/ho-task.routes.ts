@@ -134,8 +134,10 @@ hoTaskRouter.get(
     const byAssignee = new Map<string, { name: string; total: number; completed: number; pending: number; progressSum: number }>();
     for (const t of tasks) {
       // Key by email: the same person's row written from the CRM carries a
-      // different local ObjectId, but the same assigneeEmail.
-      const key = t.assigneeEmail.toLowerCase();
+      // different local ObjectId, but the same assigneeEmail. Rows that
+      // predate the field fall back to the local id so the summary never
+      // 500s on a missing key.
+      const key = t.assigneeEmail ? t.assigneeEmail.toLowerCase() : String(t.assigneeId);
       const row = byAssignee.get(key) ?? { name: t.assigneeName, total: 0, completed: 0, pending: 0, progressSum: 0 };
       row.total += 1;
       if (t.status === 'completed') row.completed += 1;
@@ -196,8 +198,9 @@ hoTaskRouter.get(
       d.progressSum += t.progress ?? 0;
 
       // Key by email: the same person's rows written from the CRM carry a
-      // different local ObjectId, but the same assigneeEmail.
-      const key = t.assigneeEmail.toLowerCase();
+      // different local ObjectId, but the same assigneeEmail. Rows that
+      // predate the field fall back to the local id.
+      const key = t.assigneeEmail ? t.assigneeEmail.toLowerCase() : String(t.assigneeId);
       let e = byEmp.get(key);
       if (!e) {
         e = { name: t.assigneeName, department: dept, total: 0, completed: 0, progressSum: 0 };
@@ -423,8 +426,12 @@ hoTaskRouter.patch(
 
     // Ownership is by email, not the local ObjectId: the shared row may
     // have been written by the CRM, where this person's id is different.
-    // Rows migrated before the email field existed fall back to the local id.
-    const isAssignee = doc.assigneeEmail.toLowerCase() === user.email.toLowerCase();
+    // Rows written before the assignee-email field existed fall back to the
+    // local id. Guard the email reads so a row missing either key degrades
+    // to the id fallback instead of throwing on save.
+    const isAssignee = doc.assigneeEmail
+      ? doc.assigneeEmail.toLowerCase() === user.email.toLowerCase()
+      : String(doc.assigneeId) === user.id;
     const isAssigner = doc.assignedByEmail
       ? doc.assignedByEmail.toLowerCase() === user.email.toLowerCase()
       : String(doc.assignedById) === user.id;
@@ -440,22 +447,33 @@ hoTaskRouter.patch(
       department?: string;
     };
 
+    // Persist only the fields that actually changed, via $set. A whole-doc
+    // save() would re-validate every required field and 500 any legacy row
+    // that predates a required-but-no-default field being written; $set
+    // never touches fields we didn't change, so no legacy row can block an
+    // update. We accumulate into `patch` and mirror it on `doc` so the
+    // notification path and the response serialise the post-update state.
+    const patch: Record<string, unknown> = {};
     if (body.status !== undefined) {
       if (!HO_TASK_STATUSES.includes(body.status as HoTaskStatus)) {
         throw errors.validation(`status must be one of ${HO_TASK_STATUSES.join(', ')}`);
       }
+      patch.status = body.status;
       doc.status = body.status as HoTaskStatus;
     }
     if (body.updateNote !== undefined) {
-      doc.updateNote = String(body.updateNote).trim();
+      const note = String(body.updateNote).trim();
+      patch.updateNote = note;
+      doc.updateNote = note;
     }
     // Progress is the employee's own estimate, clamped 0–100. Completed
     // status snaps it to 100; that keeps the board and the note in agreement.
-    if (body.progress !== undefined) {
-      const n = Number(body.progress);
-      doc.progress = Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 0;
+    if (body.progress !== undefined || doc.status === 'completed') {
+      const n = body.progress !== undefined ? Number(body.progress) : 100;
+      const clamped = doc.status === 'completed' ? 100 : Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 0;
+      patch.progress = clamped;
+      doc.progress = clamped;
     }
-    if (doc.status === 'completed') doc.progress = 100;
 
     // Either the assigner (management) or the current assignee may move the
     // task to another employee. The assignee re-assigns to a subordinate in
@@ -466,6 +484,10 @@ hoTaskRouter.patch(
       if (!target || target.deletedAt !== null || !target.isActive) {
         throw errors.validation('New assignee is not an active user account');
       }
+      patch.assigneeId = target._id;
+      patch.assigneeName = target.name;
+      patch.assigneeEmail = target.email;
+      patch.assigneeRole = target.roleName;
       doc.assigneeId = target._id;
       doc.assigneeName = target.name;
       doc.assigneeEmail = target.email;
@@ -477,12 +499,32 @@ hoTaskRouter.patch(
     // empty one is ignored so a stray clear can't blank the roll-up.
     if (body.department !== undefined && isAssigner) {
       const dept = String(body.department).trim();
-      if (dept) doc.department = dept;
+      if (dept) {
+        patch.department = dept;
+        doc.department = dept;
+      }
     }
 
+    patch.updatedAtBy = user.name;
     doc.updatedAtBy = user.name;
 
-    await doc.save();
+    // Legacy rows: the schema now requires assignedByEmail (the cross-app
+    // ownership key), but rows written before the migration lack it. Resolve
+    // it from the local roster (always the ERP's own user id on these rows)
+    // and include it in the $set so the CRM's email keying finds the assigner.
+    if (!doc.assignedByEmail) {
+      const assigner = await User.findById(doc.assignedById)
+        .select('email')
+        .exec()
+        .catch(() => null);
+      patch.assignedByEmail = assigner
+        ? (assigner.email as string).toLowerCase()
+        : String(doc.assignedById);
+      doc.assignedByEmail = patch.assignedByEmail as string;
+    }
+
+    await HoTask.updateOne({ _id: doc._id }, { $set: patch }).exec();
+    doc.set(patch);
 
     // Notify the assigner when the assignee completes the task. The assigner
     // is resolved by email against THIS app's users: the shared row may have
