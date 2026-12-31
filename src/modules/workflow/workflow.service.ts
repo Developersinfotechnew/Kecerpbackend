@@ -2618,6 +2618,9 @@ async function syncRecordStatus(
     'vendor_payments',
     'advance_payments',
     'raise_po',
+    // BOQ Indent Desk: the indent row's status the chain owns — Under
+    // approval in flight, its own words on decision.
+    'boq_indents',
     // Client matrix 18.1 row 6: the DSR report chain. The row's own status
     // vocabulary is WIP / Requesting / Approved / Query raised / Reversed,
     // so its sync map differs from the approval-word registers.
@@ -2730,6 +2733,32 @@ async function syncRecordStatus(
       logger.warn(
         { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
         'PR stage sync failed',
+      );
+    }
+    return;
+  }
+
+  // Indent / PR rows (BOQ Indent Desk) sync into the register's own status
+  // column: the commercial + CEO / Director chain clearing is an Approved
+  // indent; a rejection reads Rejected; a return sends the row back to
+  // Returned — the rework word the raiser fixes and resubmits from the
+  // approvals screen.
+  if (instance.entity === 'boq_indents') {
+    const indentMap: Record<string, string> = {
+      approved: 'Approved',
+      rejected: 'Rejected',
+      returned: 'Returned',
+    };
+    const indentStatus = indentMap[outcome] ?? 'Under approval';
+    try {
+      await DataRecord.updateOne(
+        { typeKey: instance.entity, ref: instance.entityId, deletedAt: null },
+        { $set: { 'data.status': indentStatus } },
+      ).exec();
+    } catch (err) {
+      logger.warn(
+        { ref: instance.entityId, entity: instance.entity, outcome, err: String(err) },
+        'indent status sync failed',
       );
     }
     return;

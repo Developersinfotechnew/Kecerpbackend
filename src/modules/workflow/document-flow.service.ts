@@ -682,6 +682,33 @@ export async function createIndentFromRequirement(params: {
       { pr: params.prRef, indent: String(indent.ref), lines: gradItems.length },
       'requirement graduated into the indent register',
     );
+
+    // The graduated indent is a commercial-row document, not a Draft: the
+    // moment it lands in the register it walks its own chain (commercial
+    // review -> CEO / Director sanction). Same open the desk's
+    // Submitted-then-send path uses, so the row reads Under approval with
+    // its status flipping live on each decision. Best-effort like the rest
+    // of this hook: a failure leaves the row Submitted, and the desk's
+    // "Send for approval" opens the chain later.
+    try {
+      const { startApprovalForRecord } = await import('../records/approval-trigger.js');
+      const approvalId = await startApprovalForRecord(
+        indent,
+        'boq_indents',
+        params.actor.id,
+        params.actor.email,
+      );
+      if (approvalId) {
+        indent.data = { ...(indent.data as Record<string, unknown>), approvalId };
+        indent.markModified('data');
+        await indent.save();
+      }
+    } catch (err) {
+      logger.warn(
+        { indent: String(indent.ref), err: String(err) },
+        'graduated indent chain open failed — row stays Submitted for the manual send',
+      );
+    }
   } catch (err) {
     logger.warn(
       { pr: params.prRef, err: String(err) },

@@ -129,6 +129,29 @@ export const WORKFLOW_SEED: WorkflowSeed[] = [
     ],
   },
 
+  // ── Indent / PR (BOQ Indent Desk) ─────────────────────────────────────
+  // Any user with the desk's create right raises an indent / PR row; it then
+  // walks this chain: commercial review first, then the CEO / Director
+  // sanction. The sanction step's role is pmcdirector so the Director's queue
+  // carries it, and the CEO (a platform role) may also act on it. The row's
+  // status word is synced on every decision, so the desk's Indents / PR
+  // table reads Under approval while in flight and Approved / Rejected /
+  // Returned when the chain settles. No amount band: the indent's own value
+  // is priced after approval, so the chain is role-driven at 0. A superadmin
+  // can retune the steps (role, band, order) on the Approval chains screen;
+  // the engine is data-driven.
+  {
+    key: 'boq_indent',
+    label: 'Indent / PR approval',
+    description:
+      'BOQ indent / purchase requirement raised on the desk. Anyone may raise it; commercial reviews it and it is sanctioned by the CEO / Director. The row reads Under approval in flight, Approved / Rejected / Returned on decision.',
+    entity: 'boq_indents',
+    steps: [
+      { order: 1, name: 'Commercial review', role: 'commercialfinance', minAmount: 0, maxAmount: 0, parallel: false },
+      { order: 2, name: 'CEO / Director sanction', role: 'pmcdirector', minAmount: 0, maxAmount: 0, parallel: false },
+    ],
+  },
+
   // ── Matrix row 2: BOQ ─────────────────────────────────────────────────
   {
     key: 'boq_approval',

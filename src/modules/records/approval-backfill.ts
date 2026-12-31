@@ -36,19 +36,55 @@ export async function backfillMissingApprovals(): Promise<void> {
     entity: { $in: entityKeys },
     entityId: { $in: refs },
   })
-    .select('entity entityId')
+    .select('entity entityId status')
     .exec();
 
   const hasInstance = new Set(existing.map((i) => `${i.entity}:${i.entityId}`));
+  const instanceStatus = new Map(existing.map((i) => [`${i.entity}:${i.entityId}`, i.status]));
 
   let opened = 0;
 
   for (const record of records) {
     const key = `${record.typeKey}:${record.ref}`;
-    if (hasInstance.has(key)) continue;
+    if (hasInstance.has(key)) {
+      // The stamp branch below only runs for chains this pass opened, so a
+      // row whose chain pre-existed keeps its stale row word ("Draft" on a
+      // row that has been sitting with commercial for hours). Heal it to
+      // the chain's own state; the guard keeps settled rows that moved on
+      // ("Ordered" after approval) untouched.
+      if (record.typeKey === 'boq_indents') {
+        const inst = instanceStatus.get(key);
+        const current = String(record.data?.status ?? '');
+        const want =
+          inst === 'approved' && current !== 'Ordered' ? 'Approved'
+          : inst === 'rejected' ? 'Rejected'
+          : inst === 'pending' && !['Approved', 'Ordered', 'Rejected', 'Under approval', 'Returned'].includes(current)
+            ? 'Under approval'
+            : null;
+        if (want) {
+          await DataRecord.updateOne(
+            { _id: record._id, deletedAt: null },
+            { $set: { 'data.status': want } },
+          ).exec();
+        }
+      }
+      continue;
+    }
 
     const spec = TRIGGER_SPECS[record.typeKey];
     if (!spec) continue;
+
+    // New indents are born Submitted (creation is the submission), so a
+    // row still carrying Draft is a legacy pre-chain word. The boot pass
+    // promotes it: stamp the word, then open the chain like any Submitted
+    // row — the stamp branch below lands it on "Under approval".
+    if (record.typeKey === 'boq_indents' && String(record.data?.status ?? '') === 'Draft') {
+      await DataRecord.updateOne(
+        { _id: record._id, deletedAt: null },
+        { $set: { 'data.status': 'Submitted' } },
+      ).exec();
+      record.data.status = 'Submitted';
+    }
 
     // A DSR requirement (a PR carrying a dsrRef) rides the DSR chain, the
     // live path and the backfill must agree or the re-opened chain is the
@@ -97,6 +133,14 @@ export async function backfillMissingApprovals(): Promise<void> {
             full.data.stage = 'Commercial approval';
           }
           if (record.typeKey === 'client_onboarding' && !full.data.status) {
+            full.data.status = 'Under approval';
+          }
+          // The live trigger path stamps an in-flight indent "Under approval"
+          // the moment its chain opens; the backfill must agree.
+          if (
+            record.typeKey === 'boq_indents' &&
+            !['Approved', 'Ordered', 'Rejected'].includes(String(full.data.status ?? ''))
+          ) {
             full.data.status = 'Under approval';
           }
           full.markModified('data');

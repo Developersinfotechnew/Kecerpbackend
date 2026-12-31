@@ -92,10 +92,13 @@ export async function computeProcurementMis(params: {
     count: byStage.get(stage) ?? 0,
   }));
 
-  // RFQs awaiting offers: any RFQ whose status is before "Offers received"
-  // plus, when quotes exist, the gap between invited and received offers.
+  // RFQs awaiting offers: any RFQ whose status is before offers land — the
+  // register's own ladder (Draft / Ready to issue / Issued) plus the legacy
+  // words old rows still carry. Cancelled and Closed RFQs count nowhere.
   const rfqAwaitingOffers = rfqs.filter((r) =>
-    ['Not yet issued', 'RFQ issued', 'Awaiting offers'].includes(String(r.data?.status ?? '')),
+    ['Draft', 'Ready to issue', 'Issued', 'Not yet issued', 'RFQ issued', 'Awaiting offers'].includes(
+      String(r.data?.status ?? ''),
+    ),
   ).length;
   // Offers actually received: count distinct rfqRefs that have at least one
   // Received or Under-evaluation quote row.

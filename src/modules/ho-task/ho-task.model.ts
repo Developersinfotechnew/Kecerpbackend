@@ -49,6 +49,11 @@ export interface IHoTask extends Document {
    *   overview can group by it. */
   category: HoTaskCategory;
 
+  /** The assignee's department, chosen by the assigner. Denormalised onto
+   *   the row so the completion tracker can roll the task up by department
+   *   without a join. Defaults to 'General'. */
+  department: string;
+
   /** The plant / delivery stage this task touches. Null = head-office-only
    *   work. Denormalised name next to the id so the board needs no populate. */
   projectId: Types.ObjectId | null;
@@ -94,6 +99,7 @@ const hoTaskSchema = new Schema<IHoTask>(
       default: 'other',
       index: true,
     },
+    department: { type: String, required: true, default: 'General', trim: true, index: true },
     projectId: { type: Schema.Types.ObjectId, default: null, index: true },
     projectName: { type: String, default: '' },
     linkedRef: { type: String, default: '', trim: true, maxlength: 120 },

@@ -524,9 +524,24 @@ export const RECORD_TYPE_SEED: RecordTypeSeed[] = [
         sortOrder: 90,
       }),
       f('status', 'Status', 'status', {
-        options: ['Draft', 'Submitted', 'Approved', 'Ordered', 'Rejected'],
+        // "Under approval" is the word the indent / PR chain (commercial
+        // review -> CEO / Director) stamps on the row the moment it is sent
+        // out, and "Returned" is where a decision sent the row back for
+        // rework — both engine words, so the register carries them.
+        options: [
+          'Draft',
+          'Submitted',
+          'Under approval',
+          'Returned',
+          'Approved',
+          'Ordered',
+          'Rejected',
+        ],
         required: true,
-        defaultValue: 'Draft',
+        // New rows are born Submitted — creation is the submission, and the
+        // trigger opens the CEO / Director chain on save. "Draft" stays in
+        // the options for pre-existing rows only.
+        defaultValue: 'Submitted',
         align: 'right',
         listColumn: true,
         sortOrder: 100,
@@ -935,10 +950,23 @@ f('serviceLine', 'Service line', 'select', {
         optionsFromScope: 'project',
       }),
       f('status', 'Status', 'status', {
-        // 6.2: when the L1 PO for this RFQ is issued, the RFQ shows
-        // Awarded — the items are marked as awarded to that vendor.
-        options: ['Not yet issued', 'RFQ issued', 'Awaiting offers', 'Offers received', 'Technical evaluation', 'Commercial evaluation', 'PO placed', 'Awarded', 'Closed'],
-        required: true, defaultValue: 'Not yet issued', align: 'right', listColumn: true, sortOrder: 70,
+        // RFQ issuance lifecycle — a saved RFQ is Draft; the register's own
+        // colour-coded status dropdown moves it to Ready to issue and then
+        // Issued (or Partially issued when only some items / vendors go out),
+        // or withdraws it with Cancelled. No approval chain behind it.
+        //
+        // The list is a UNION with the pre-redesign evaluation / PO words the
+        // existing comparative-statement and raise-PO screens still write
+        // ('Offers received', 'Commercial evaluation', 'PO placed', 'Closed',
+        // ...). Keeping them valid means those existing flows keep saving
+        // without a 400 from the status validator; the redesigned module
+        // simply drives the row through the ladder words above.
+        options: [
+          'Draft', 'Pending approval', 'Approved', 'Rejected', 'Ready to issue', 'Issued', 'Partially issued', 'Cancelled',
+          'Not yet issued', 'RFQ issued', 'Awaiting offers', 'Offers received',
+          'Technical evaluation', 'Commercial evaluation', 'PO placed', 'Awarded', 'Closed',
+        ],
+        required: true, defaultValue: 'Draft', align: 'right', listColumn: true, sortOrder: 70,
       }),
       f('remarks', 'Remarks', 'text', { listColumn: false, sortOrder: 80 }),
       // One RFQ covers every item it asks quotes for, so the lines live on
@@ -952,6 +980,19 @@ f('serviceLine', 'Service line', 'select', {
           { key: 'boqRef', label: 'BOQ item', type: 'select', optionsFrom: 'boq_register', optionsFromScope: 'project' },
           { key: 'qty', label: 'Qty', type: 'number', min: 0 },
         ],
+        listColumn: false,
+        sortOrder: 90,
+      }),
+      // Redesigned RFQ: one consolidated item table. Each row carries its own
+      // source — an approved BOQ item, an approved indent, or a direct /
+      // manual procurement requirement — so a single RFQ can mix items from
+      // several BOQs, several indents and manual entries. `source` is the
+      // source type (boq | indent | manual); `sourceRef` is the BOQ register
+      // ref or the indent (PR) ref the item came from; the rest are the
+      // item's own description, spec, UOM, quantity, outstanding balance and
+      // required delivery date. Manual rows leave sourceRef blank.
+      f('rfqItems', 'RFQ items', 'table', {
+        tableColumns: ['source', 'sourceRef', 'itemCode', 'description', 'specs', 'uom', 'qty', 'availableBalance', 'deliveryDate', 'remarks'],
         listColumn: false,
         sortOrder: 90,
       }),
@@ -990,6 +1031,12 @@ f('serviceLine', 'Service line', 'select', {
         listColumn: false,
         sortOrder: 96,
       }),
+      // Attachments (drawing, spec, client letter) the desk uploads on the
+      // New RFQ form; each descriptor rides on the row like any 'files' field.
+      f('files', 'Attachments', 'files', {
+        listColumn: false,
+        sortOrder: 97,
+      }),
     ],
   },
   {
@@ -1006,12 +1053,18 @@ f('serviceLine', 'Service line', 'select', {
     refPrefix: 'RQ',
     titleField: 'vendor',
     fields: [
-      // Live pickers: the quote's RFQ comes off the RFQ register, the BOQ
-      // line off the project's BOQ register and the vendor off the vendor
-      // master — a quote typed against a non-existent ref is what broke the
-      // comparison grouping before.
+      // Live pickers: the quote's RFQ comes off the RFQ register and the
+      // vendor off the vendor master. boqRef is optional — the quote form no
+      // longer carries a BOQ-line picker (removed so a vendor can describe
+      // its own quotation), so a blank ref must not 422 the save. The
+      // free-text description / unit / BOQ-qty fields persist that vendor's
+      // own words; they were absent from the type before, so their values
+      // were silently dropped on save.
       f('rfqRef', 'RFQ reference', 'select', { required: true, listColumn: true, sortOrder: 10, optionsFrom: 'rfq_registers' }),
-      f('boqRef', 'BOQ reference', 'select', { required: true, listColumn: true, sortOrder: 12, optionsFrom: 'boq_register', optionsFromScope: 'project' }),
+      f('boqRef', 'BOQ reference', 'select', { required: false, listColumn: true, sortOrder: 12, optionsFrom: 'boq_register', optionsFromScope: 'project' }),
+      f('boqItemDesc', 'Quotation description', 'text', { required: false, listColumn: false, sortOrder: 14 }),
+      f('boqUnit', 'Unit', 'text', { required: false, listColumn: false, sortOrder: 15 }),
+      f('boqQty', 'BOQ quantity', 'number', { required: false, min: 0, align: 'right', listColumn: false, sortOrder: 16 }),
       f('vendor', 'Vendor', 'select', { required: true, listColumn: true, sortOrder: 20, optionsFrom: 'vendor_master' }),
       f('quoteDate', 'Quote date', 'date', { listColumn: true, sortOrder: 30 }),
       f('validThrough', 'Valid through', 'date', { listColumn: false, sortOrder: 40 }),

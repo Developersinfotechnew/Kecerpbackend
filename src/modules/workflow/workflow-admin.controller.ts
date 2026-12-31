@@ -383,6 +383,10 @@ export async function matrixController(
     { transaction: 'Project creation',  key: 'project_creation' },
     { transaction: 'BOQ',               key: 'boq_approval' },
     { transaction: 'PR',                key: 'purchase_requirement' },
+    // The desk's Indent / PR chain: commercial review, then the CEO /
+    // Director sanction. Any user may raise the indent; only the chain's
+    // steps may decide it.
+    { transaction: 'Indent / PR',       key: 'boq_indent' },
     { transaction: 'PO',                key: 'po_approval' },
     { transaction: 'Material issue',    key: 'material_issue' },
     { transaction: 'DSR',               key: 'dsr_approval' },

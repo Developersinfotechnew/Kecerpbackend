@@ -46,6 +46,7 @@ function serialize(doc: {
   assignedById: unknown;
   assignedByName: string;
   category: string;
+  department: string;
   projectId: unknown;
   projectName: string;
   linkedRef: string;
@@ -73,6 +74,7 @@ function serialize(doc: {
       name: doc.assignedByName,
     },
     category: doc.category,
+    department: doc.department,
     project: doc.projectId ? { id: String(doc.projectId), name: doc.projectName } : null,
     linkedRef: doc.linkedRef,
     progress: doc.progress,
@@ -143,6 +145,113 @@ hoTaskRouter.get(
   }),
 );
 
+// ---- Completion tracker --------------------------------------------------------
+// The admin's roll-up view: completion grouped by department and by employee,
+// plus the live department list so the picker and the cards stay in sync.
+// Like the overview, scoping is role-based: management reads every task,
+// everyone else reads only their own.
+hoTaskRouter.get(
+  '/tracker',
+  requirePerm('ho-task:view'),
+  asyncHandler(async (req, res) => {
+    const user = req.user;
+    if (!user) throw errors.unauthenticated();
+
+    const filter: Record<string, unknown> = {};
+    const MANAGEMENT_ROLES = new Set(['superadmin', 'pmcdirector', 'ceo']);
+    if (!MANAGEMENT_ROLES.has(user.role)) filter.assigneeId = user.id;
+
+    const tasks = await HoTask.find(filter).exec();
+
+    type Row = { total: number; completed: number; progressSum: number };
+    const byDept = new Map<string, Row & { name: string }>();
+    const byEmp = new Map<string, Row & { name: string; department: string }>();
+
+    for (const t of tasks) {
+      const dept = t.department || 'General';
+      let d = byDept.get(dept);
+      if (!d) {
+        d = { name: dept, total: 0, completed: 0, progressSum: 0 };
+        byDept.set(dept, d);
+      }
+      d.total += 1;
+      if (t.status === 'completed') d.completed += 1;
+      d.progressSum += t.progress ?? 0;
+
+      const key = String(t.assigneeId);
+      let e = byEmp.get(key);
+      if (!e) {
+        e = { name: t.assigneeName, department: dept, total: 0, completed: 0, progressSum: 0 };
+        byEmp.set(key, e);
+      }
+      e.total += 1;
+      if (t.status === 'completed') e.completed += 1;
+      e.progressSum += t.progress ?? 0;
+      // Keep the department showing the most recent task's value.
+      e.department = dept;
+    }
+
+    const pct = (done: number, of: number) => (of ? Math.round((done / of) * 100) : 0);
+    const avg = (sum: number, of: number) => (of ? Math.round(sum / of) : 0);
+
+    const departments = Array.from(byDept.values())
+      .map((r) => ({
+        department: r.name,
+        total: r.total,
+        completed: r.completed,
+        pending: r.total - r.completed,
+        completionPct: pct(r.completed, r.total),
+        avgProgress: avg(r.progressSum, r.total),
+      }))
+      .sort((a, b) => a.department.localeCompare(b.department));
+
+    // Every active employee gets a row, not just the ones with tasks — the
+    // admin tracks the whole roster. Zero-fill the people without tasks.
+    const roster = await User.find({ isActive: true, deletedAt: null })
+      .sort({ name: 1 })
+      .exec();
+    for (const u of roster) {
+      const key = String(u._id);
+      if (!byEmp.has(key)) {
+        byEmp.set(key, {
+          name: u.name,
+          department: 'General',
+          total: 0,
+          completed: 0,
+          progressSum: 0,
+        });
+      }
+    }
+
+    const employees = Array.from(byEmp.entries())
+      .map(([id, r]) => ({
+        id,
+        name: r.name,
+        department: r.department,
+        total: r.total,
+        completed: r.completed,
+        pending: r.total - r.completed,
+        completionPct: pct(r.completed, r.total),
+        avgProgress: avg(r.progressSum, r.total),
+      }))
+      .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+
+    const total = tasks.length;
+    const completed = tasks.filter((t) => t.status === 'completed').length;
+    res.json({
+      ok: true,
+      data: {
+        departments,
+        employees,
+        total,
+        completed,
+        pending: total - completed,
+        overallPct: pct(completed, total),
+      },
+    });
+  }),
+);
+
 // ---- Overview ----------------------------------------------------------------
 // `?mine=1` returns only the caller's tasks; `?status=` narrows the list.
 // Registered before `/:id` so a literal segment is never read as an id.
@@ -203,6 +312,7 @@ hoTaskRouter.post(
       projectId?: string | null;
       linkedRef?: string;
       category?: string;
+      department?: string;
       dueDate?: string | null;
       priority?: 'low' | 'medium' | 'high';
     };
@@ -245,6 +355,8 @@ hoTaskRouter.post(
       }
     }
 
+    const department = String(body.department ?? '').trim() || 'General';
+
     const doc = await HoTask.create({
       title,
       description,
@@ -255,6 +367,7 @@ hoTaskRouter.post(
       assignedById: user.id,
       assignedByName: user.name,
       category,
+      department,
       projectId: projectDoc ? projectDoc._id : null,
       projectName: projectDoc ? projectDoc.name : '',
       linkedRef,
@@ -292,6 +405,7 @@ hoTaskRouter.patch(
       updateNote?: string;
       progress?: number;
       assigneeId?: string;
+      department?: string;
     };
 
     if (body.status !== undefined) {
@@ -324,6 +438,14 @@ hoTaskRouter.patch(
       doc.assigneeName = target.name;
       doc.assigneeEmail = target.email;
       doc.assigneeRole = target.roleName;
+    }
+
+    // Management can move a task between departments on update (a reassign
+    // may also carry it to a new department). A non-empty value wins; an
+    // empty one is ignored so a stray clear can't blank the roll-up.
+    if (body.department !== undefined && isAssigner) {
+      const dept = String(body.department).trim();
+      if (dept) doc.department = dept;
     }
 
     doc.updatedAtBy = user.name;

@@ -72,6 +72,20 @@ const TRIGGERS: Record<string, TriggerSpec> = {
     amountField: 'amount',
     toRupees: 100_000,
   },
+  // BOQ Indent Desk: an indent row raised on the desk — or graduated from an
+  // approved equipment requirement — opens its commercial -> CEO / Director
+  // chain the moment it is created, the same rule purchase requirements
+  // follow. Any user with the desk's create right can raise the indent; only
+  // the chain's steps (commercial, then CEO / Director) may decide it. A
+  // row the backfill opens after the fact reads Under approval from its own
+  // status; the desk's "Submitted" pick re-sends a Returned / Rejected row.
+  // The amount band is role-driven: the row's estimated value is priced by
+  // commercial after approval, so it rides toRupees 1 and every step applies.
+  boq_indents: {
+    workflowKey: 'boq_indent',
+    amountField: 'estValue',
+    toRupees: 1,
+  },
   // An RA bill's amount is its gross (₹L): the band filters the Finance /
   // Management step off the bill value, not an absent 'value' field.
   ra_bills: {
@@ -318,6 +332,15 @@ export async function startApprovalForRecord(
   const spec = TRIGGERS[typeKey];
   if (!spec) return '';
 
+  // Creation is the submission: new indents are born Submitted, so the
+  // trigger opens their chain right away and stamps the row "Under
+  // approval". The Draft gate only guards legacy rows still carrying the
+  // pre-chain word — the boot backfill promotes those to Submitted and
+  // opens them, so the live and boot paths stay agreed.
+  if (typeKey === 'boq_indents' && String(record.data?.status ?? '') === 'Draft') {
+    return '';
+  }
+
   const workflowKey = effectiveWorkflowKey(spec, record);
   const raw = record.data?.[spec.amountField];
   const amount = (typeof raw === 'number' ? raw : Number(raw ?? 0)) * spec.toRupees;
@@ -358,6 +381,19 @@ export async function startApprovalForRecord(
     // moment it opens, so a parked row tells you it is with a reviewer.
     if (result.id && typeKey === 'purchase_orders') {
       record.data = { ...(record.data as Record<string, unknown>), status: 'Pending approval' };
+      await record.save();
+    }
+
+    // An indent row the desk sent into its commercial -> CEO / Director
+    // chain reads Under approval while in flight — the register's in-flight
+    // word, like the CR-30 request rows. Terminal words keep whatever the
+    // chain already settled; only a live pre-approval submission is stamped.
+    if (
+      result.id &&
+      typeKey === 'boq_indents' &&
+      !['Approved', 'Ordered', 'Rejected'].includes(String(record.data?.status ?? ''))
+    ) {
+      record.data = { ...(record.data as Record<string, unknown>), status: 'Under approval' };
       await record.save();
     }
 
@@ -489,8 +525,7 @@ export async function startApprovalForRecord(
  * Manual send: opens the chain a register maps to, without knowing the key.
  * Used by the "Send for approval" button on rows whose trigger missed them
  * (created before the trigger existed, or the server restarted mid-session).
- * Returns '' when the register has no trigger mapping — not an error, the
- * caller just shows no button.
+ * Returns status 'none' when the register has no trigger mapping.
  */
 export async function startChainForRecord(
   typeKey: string,
@@ -505,16 +540,21 @@ export async function startChainForRecord(
   const amount = (typeof raw === 'number' ? raw : Number(raw ?? 0)) * spec.toRupees;
   const safeAmount = Number.isFinite(amount) && amount >= 0 ? amount : 0;
 
-  const result = await start({
-    workflowKey,
-    entity: typeKey,
-    entityId: record.ref,
-    projectId: record.projectId ? String(record.projectId) : null,
-    amount: safeAmount,
-    requestedBy: actor.id,
-    requestedByEmail: actor.email,
-    priority: recordPriority(record),
-  });
+  let result;
+  try {
+    result = await start({
+      workflowKey,
+      entity: typeKey,
+      entityId: record.ref,
+      projectId: record.projectId ? String(record.projectId) : null,
+      amount: safeAmount,
+      requestedBy: actor.id,
+      requestedByEmail: actor.email,
+      priority: recordPriority(record),
+    });
+  } catch (err) {
+    throw err;
+  }
 
   // Same status stamps the live trigger path applies.
   if (result.id && ['po_amendments', 'vendor_payments', 'advance_payments'].includes(typeKey)) {
@@ -562,6 +602,19 @@ export async function startChainForRecord(
     await DataRecord.updateOne(
       { typeKey, ref: record.ref, deletedAt: null },
       { $set: { 'data.status': 'In progress' } },
+    ).exec();
+  } else if (
+    result.id &&
+    typeKey === 'boq_indents' &&
+    !['Approved', 'Rejected'].includes(
+      String((record.data as Record<string, unknown>)?.status ?? ''),
+    )
+  ) {
+    // The desk's manual send (row saved as Draft/Submitted, then "Send for
+    // approval"): the same in-flight word the create-time trigger stamps.
+    await DataRecord.updateOne(
+      { typeKey, ref: record.ref, deletedAt: null },
+      { $set: { 'data.status': 'Under approval' } },
     ).exec();
   } else if (
     result.id &&

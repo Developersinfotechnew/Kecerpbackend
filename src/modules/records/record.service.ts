@@ -1236,6 +1236,23 @@ async function assertRecordNotApproved(
     const changed = Object.keys(incoming).filter((k) => ACK_KEYS.has(k));
     if (changed.length > 0 && changed.length === Object.keys(incoming).length) return;
   }
+  // An indent the chain approved is a settled fact, but the commercial desk
+  // still runs the next process on it: marking it Ordered the moment the PO
+  // is raised. The one permitted write is the status word alone, to
+  // Ordered — any other field is still an approved-fact rewrite.
+  if (typeKey === 'boq_indents' && incoming) {
+    const keys = Object.keys(incoming);
+    if (keys.length === 1 && keys[0] === 'status' && String(incoming.status) === 'Ordered') return;
+  }
+  // RFQ rows: no approval chain anymore — the register's own status
+  // dropdown is the only lifecycle. If a row still carries a settled
+  // instance from the old chain (frozen for everyone), the dropdown's
+  // status word is the one move it may make; item rewrites stay forbidden.
+  if (typeKey === 'rfq_registers' && incoming) {
+    const keys = Object.keys(incoming);
+    const STATUS_WORDS = new Set(['Draft', 'Ready to issue', 'Issued', 'Cancelled']);
+    if (keys.length === 1 && keys[0] === 'status' && STATUS_WORDS.has(String(incoming.status))) return;
+  }
   throw errors.forbidden(
     `This record has been approved and is frozen. Editing or deleting it would rewrite an approved fact — a correction is a new record, not a change to this one.`,
   );
@@ -1308,9 +1325,49 @@ function assertDprEditable(record: IRecord, partial: Record<string, unknown>): v
  * coverage. Derived live on every write: creating an RFQ lowers what is
  * left, and closing one — or reducing its lines — frees it again.
  */
+/** One quantity claim on an indent's outstanding: which indent (`ref`), the
+ *  BOQ item it covers (`boqRef`, the cap's key) and how much the RFQ asks. */
+interface IndentClaim {
+  ref: string;
+  boqRef: string;
+  qty: number;
+}
+
+/** The indent-sourced quantity claims an RFQ row carries. Two shapes, both
+ *  honoured so a redesign row and a legacy row cap identically:
+ *  - legacy: the head `prRef` links one indent; every `lines` row draws it.
+ *  - redesigned: the per-item `rfqItems` table, where each row's own
+ *    `source === 'indent'` names the indent (`sourceRef`) it draws from, and
+ *    `itemCode` is the BOQ ref the item covers (the cap's key). */
+function rfqIndentClaims(data: Record<string, unknown>): IndentClaim[] {
+  const out: IndentClaim[] = [];
+  const headRef = String(data.prRef ?? '').trim();
+  if (headRef !== '' && Array.isArray(data.lines)) {
+    for (const r of data.lines) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+      const row = r as Record<string, unknown>;
+      const boqRef = String(row.boqRef ?? '').trim();
+      if (boqRef === '') continue;
+      out.push({ ref: headRef, boqRef, qty: Number(row.qty) || 0 });
+    }
+  }
+  if (Array.isArray(data.rfqItems)) {
+    for (const r of data.rfqItems) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+      const row = r as Record<string, unknown>;
+      if (String(row.source ?? '').trim() !== 'indent') continue;
+      const indentRef = String(row.sourceRef ?? '').trim();
+      if (indentRef === '') continue; // no indent named: not a cap claim
+      const boqRef = String(row.itemCode ?? '').trim();
+      out.push({ ref: indentRef, boqRef, qty: Number(row.qty) || 0 });
+    }
+  }
+  return out;
+}
+
 async function assertRfqIndentQty(selfId: unknown, data: Record<string, unknown>): Promise<void> {
-  const ref = String(data.prRef ?? '').trim();
-  if (!ref) return;
+  const claims = rfqIndentClaims(data);
+  if (claims.length === 0) return;
   const linesOf = (d: Record<string, unknown>): Array<{ boqRef: string; qty: number }> =>
     Array.isArray(d.lines)
       ? d.lines
@@ -1318,41 +1375,66 @@ async function assertRfqIndentQty(selfId: unknown, data: Record<string, unknown>
           .map((r) => ({ boqRef: String(r.boqRef ?? '').trim(), qty: Number(r.qty) || 0 }))
           .filter((l) => l.boqRef !== '')
       : [];
-  const lines = linesOf(data);
+  // One claim entry per RFQ row: its own lines AND its per-item indent claims,
+  // both keyed to the indent that row is linked to.
+  const claimsOf = (d: Record<string, unknown>): Array<{ ref: string; boqRef: string; qty: number }> => {
+    const legacy = linesOf(d);
+    const headRef = String(d.prRef ?? '').trim();
+    const out: Array<{ ref: string; boqRef: string; qty: number }> =
+      headRef !== '' ? legacy.map((l) => ({ ref: headRef, ...l })) : [];
+    if (Array.isArray(d.rfqItems)) {
+      for (const r of d.rfqItems) {
+        if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+        const row = r as Record<string, unknown>;
+        if (String(row.source ?? '').trim() !== 'indent') continue;
+        const indentRef = String(row.sourceRef ?? '').trim();
+        if (indentRef === '') continue;
+        out.push({ ref: indentRef, boqRef: String(row.itemCode ?? '').trim(), qty: Number(row.qty) || 0 });
+      }
+    }
+    return out;
+  };
   // The check must see every indent / RFQ in the register — the same live,
   // unscoped set `records.list` returns.
   const [indents, rfqs] = await Promise.all([
     DataRecord.find({ typeKey: 'boq_indents', deletedAt: null, isActive: true }).exec(),
     DataRecord.find({ typeKey: 'rfq_registers', deletedAt: null, isActive: true }).exec(),
   ]);
-  const indent =
-    indents.find((i) => i.ref === ref) ??
-    indents.find((i) => String((i.data as Record<string, unknown>).prNo ?? '').trim() === ref) ??
-    null;
-  if (!indent) return; // no live indent behind the ref: nothing to cap to
-  const original = new Map<string, number>();
-  for (const l of linesOf(indent.data as Record<string, unknown>)) {
-    original.set(l.boqRef, (original.get(l.boqRef) ?? 0) + l.qty);
-  }
-  if (original.size === 0) return; // the indent carries no items: uncapped
-  const covered = new Map<string, number>();
   const id = String(selfId ?? '');
-  for (const r of rfqs) {
-    if (id && String(r._id.toString()) === id) continue; // an edit gives its own lines back
-    if (String(r.data.status ?? '') === 'Closed') continue; // released back to the indent
-    if (String(r.data.prRef ?? '').trim() !== ref) continue;
-    for (const l of linesOf(r.data as Record<string, unknown>)) {
-      if (original.has(l.boqRef)) covered.set(l.boqRef, (covered.get(l.boqRef) ?? 0) + l.qty);
+  // One pass per distinct indent this row draws from.
+  for (const ref of [...new Set(claims.map((c) => c.ref))]) {
+    const indent =
+      indents.find((i) => i.ref === ref) ??
+      indents.find((i) => String((i.data as Record<string, unknown>).prNo ?? '').trim() === ref) ??
+      null;
+    if (!indent) continue; // no live indent behind the ref: nothing to cap to
+    const original = new Map<string, number>();
+    for (const l of linesOf(indent.data as Record<string, unknown>)) {
+      original.set(l.boqRef, (original.get(l.boqRef) ?? 0) + l.qty);
     }
-  }
-  for (const l of lines) {
-    if (!original.has(l.boqRef)) continue; // item not on this indent: not capped
-    const outstanding = Math.max(0, (original.get(l.boqRef) ?? 0) - (covered.get(l.boqRef) ?? 0));
-    if (l.qty > outstanding + 1e-9) {
-      const c = covered.get(l.boqRef) ?? 0;
-      throw errors.validation(
-        `Item ${l.boqRef}: RFQ qty ${l.qty} exceeds the outstanding indent qty of ${outstanding} (indent ${ref}: original ${outstanding + c}, already ${c} in other active RFQs).`,
-      );
+    if (original.size === 0) continue; // the indent carries no items: uncapped
+    // What the OTHER active RFQs already ask of this indent, per item — from
+    // either row shape. `Closed` / `Cancelled` rows released their quantity.
+    const covered = new Map<string, number>();
+    for (const r of rfqs) {
+      if (id !== '' && String(r._id.toString()) === id) continue; // an edit gives its own claims back
+      const st = String(r.data.status ?? '');
+      if (st === 'Closed' || st === 'Cancelled') continue;
+      for (const c of claimsOf(r.data as Record<string, unknown>)) {
+        if (c.ref !== ref) continue;
+        if (!original.has(c.boqRef)) continue;
+        covered.set(c.boqRef, (covered.get(c.boqRef) ?? 0) + c.qty);
+      }
+    }
+    for (const c of claims.filter((x) => x.ref === ref)) {
+      if (!original.has(c.boqRef)) continue; // item not on this indent: not capped
+      const outstanding = Math.max(0, (original.get(c.boqRef) ?? 0) - (covered.get(c.boqRef) ?? 0));
+      if (c.qty > outstanding + 1e-9) {
+        const cov = covered.get(c.boqRef) ?? 0;
+        throw errors.validation(
+          `Item ${c.boqRef}: RFQ qty ${c.qty} exceeds the outstanding indent qty of ${outstanding} (indent ${ref}: original ${outstanding + cov}, already ${cov} in other active RFQs).`,
+        );
+      }
     }
   }
 }
@@ -1839,7 +1921,7 @@ export async function updateRecord(
   // quantity back instead of deadlocking on a pre-existing over-commit.
   if (type.key === 'rfq_registers') {
     const incoming = (input.data ?? {}) as Record<string, unknown>;
-    if ('lines' in incoming || 'prRef' in incoming) {
+    if ('lines' in incoming || 'prRef' in incoming || 'rfqItems' in incoming) {
       await assertRfqIndentQty(record._id, record.data as Record<string, unknown>);
     }
   }
