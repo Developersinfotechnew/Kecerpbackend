@@ -752,9 +752,10 @@ export const NAV_SEED: NavSeed[] = [
     sortOrder: 212,
   },
   {
-    // SOP/PROC/CBG/001 Addendum A: Raise PO sits between the technical &
-    // commercial evaluation and the expediting log. The PO is created from the
-    // approved TBA + CC with a mandatory Capex / Opex vertical.
+    // Raise PO sits directly under the Comparative statement (203), so the PO
+    // raised from an approved TBA + CC opens right off the comparison that
+    // produced it. Placed at 204 — the first free slot after the comparative
+    // statement — keeping the rest of the Commercial band (205+) untouched.
     suite: 'epc',
     group: 'Commercial',
     path: '/registers/raise_po',
@@ -763,7 +764,7 @@ export const NAV_SEED: NavSeed[] = [
     description: 'PO from an approved TBA + CC: Capex / Opex vertical, budget check, matrix approval, then release and lock.',
     requiredPermission: 'procurement:view',
     modules: ['procurement'],
-    sortOrder: 213,
+    sortOrder: 204,
   },
   {
     suite: 'epc',
